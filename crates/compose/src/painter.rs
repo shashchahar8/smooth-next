@@ -154,7 +154,11 @@ impl Shared {
             return caret;
         }
         let row = if down { y + m.height * 1.5 } else { y - m.height * 0.5 };
-        if row < 0.0 { 0 } else { self.note_at(text, size, width, x, row) }
+        if row < 0.0 {
+            0
+        } else {
+            self.note_at(text, size, width, x, row)
+        }
     }
 
     fn hit_text(&self, text: &str, size: f32, weight: u16, width: Option<f32>, x: f32, y: f32) -> usize {

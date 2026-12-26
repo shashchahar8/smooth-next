@@ -673,11 +673,8 @@ impl App {
             VK_LEFT => t.go(if ctrl { Move::WordLeft } else { Move::Left }, shift),
             VK_RIGHT => t.go(if ctrl { Move::WordRight } else { Move::Right }, shift),
             VK_HOME | VK_END if f == Field::Scratchpad && !ctrl => {
-                let at = if k == VK_HOME {
-                    t.before(t.caret).rfind('\n').map_or(0, |p| t.text[..p].chars().count() + 1)
-                } else {
-                    t.caret + t.text.chars().skip(t.caret).take_while(|&c| c != '\n').count()
-                };
+                let at =
+                    if k == VK_HOME { t.before(t.caret).rfind('\n').map_or(0, |p| t.text[..p].chars().count() + 1) } else { t.caret + t.text.chars().skip(t.caret).take_while(|&c| c != '\n').count() };
                 t.place(at, shift);
             }
             VK_HOME => t.go(Move::Start, shift),
@@ -750,7 +747,8 @@ impl App {
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
         let t = self.st.drafts.entry(f).or_default();
-        let text = c.encode_utf8(&mut [0; 4]);
+        let mut buffer = [0; 4];
+        let text = c.encode_utf8(&mut buffer);
         if f == Field::Scratchpad {
             let before = t.clone();
             if !t.insert_lines(text) {

@@ -1,0 +1,51 @@
+# Smooth Next — Installation, Safe Trial & Rollback
+
+> **Notice:** Smooth Next is a GPL-3.0-only derivative fork of [fursonek/smooth](https://github.com/fursonek/smooth) (upstream commit `54532c464760170e32c128003fa35e560bff170e`, v0.5.0).
+> - `smooth-core`, `smooth-platform`, `smooth-shell`: **GPL-3.0-only** (full `LICENSE` included in this archive; source available in the repository).
+> - `smooth-motion`, `smooth-shapes`, `smooth-compose`: **MIT OR Apache-2.0**.
+> - Weather data by Open-Meteo (CC BY 4.0). Smooth is an independent project, not affiliated with Microsoft.
+
+## Which Download to Use
+- **Surface Laptop 7 / Windows 11 ARM64 (Snapdragon X):** `Smooth-Next-ARM64.zip` (native PE `0xAA64`)
+- **Desktop / Windows 11 x64 (AMD/Intel):** `Smooth-Next-x64.zip` (native PE `0x8664`)
+
+## Safe Side-by-Side Trial (Does NOT Modify Your Existing Smooth Install)
+
+1. Extract the zip to a new folder (e.g. `C:\Tools\SmoothNext\`). Do **not** overwrite your existing Smooth folder.
+2. Open PowerShell in that folder and launch with an isolated data directory and `--try`:
+   ```powershell
+   $env:SMOOTH_HOME = "$env:TEMP\smooth-next-trial"
+   .\smooth.exe --try
+   ```
+   `--try` runs alongside your existing taskbar, takes no global keyboard hooks, and makes zero persistent changes.
+
+## Verify Integrity (SHA-256)
+
+```powershell
+Get-FileHash .\smooth.exe -Algorithm SHA256
+# Compare with SHA256SUMS.txt in this archive / release
+```
+
+## Full Usage (Optional)
+
+When you are ready to run Smooth Next as your bar:
+```powershell
+.\smooth.exe            # Runs with its own guard process
+.\smooth.exe --quit     # Quits cleanly and restores Windows taskbar
+.\smooth.exe --restore  # Emergency taskbar restoration command
+```
+To keep it separate from your original Smooth v0.5.0 config, continue setting `SMOOTH_HOME`.
+
+## Rollback
+
+1. Run `.\smooth.exe --quit` (or `.\smooth.exe --restore` if ever needed).
+2. Delete the extracted `SmoothNext` folder (and `$env:TEMP\smooth-next-trial` if used).
+3. Restart your original Smooth installation normally. All new `config.toml` keys use `#[serde(default)]` and remain backwards-compatible.
+
+## Enabling Optional Features
+
+- **Alt+Tab Layouts (Grid / Carousel / Compact):** *Settings → Shortcuts → Alt+Tab switcher*
+- **Precision Touchpad Gestures:** *Settings → Shortcuts → Precision touchpad gestures*. Set Windows Settings → Bluetooth & devices → Touchpad → **Three-finger swipe** (and optionally Four-finger swipe) to **Nothing** so Windows does not compete with Smooth's Raw Input observer.
+- **Workspaces Island:** *Settings → Bar → Islands → Workspaces*
+- **Google Calendar & Tasks (OAuth 2.0 PKCE):** Create a Google Cloud Desktop OAuth Client ID (read-only scopes by default) and configure `[google]` in `config.toml`. Tokens are stored encrypted via Windows DPAPI.
+- **Hermes / Cael Connector:** Disabled by default; configure `[hermes]` in `config.toml` with HTTPS (or opt-in loopback).

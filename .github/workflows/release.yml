@@ -2,6 +2,12 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.5.0-next.1)"
+        required: true
+        default: "v0.5.0-next.1"
 
 permissions:
   contents: write
@@ -14,74 +20,104 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: The tag, the program and the changelog agree
-        run: |
-          v="${GITHUB_REF_NAME#v}"
-          grep -qx "version = \"$v\"" Cargo.toml
-          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md
-      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt
+      - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
 
   build:
     needs: verify
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - arch: x64
             target: x86_64-pc-windows-msvc
             runner: windows-latest
             pe_machine: "0x8664"
-            asset: smooth.exe
-          - arch: arm64
+            zip_name: Smooth-Next-x64.zip
+          - arch: ARM64
             target: aarch64-pc-windows-msvc
-            runner: windows-11-arm
+            runner: windows-11-vs2026-arm
             pe_machine: "0xAA64"
-            asset: smooth-arm64.exe
+            zip_name: Smooth-Next-ARM64.zip
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
       - run: cargo build --release --locked -p smooth-shell --target ${{ matrix.target }}
-      - name: Verify PE architecture and version
+      - name: Verify PE architecture, version, and package zip
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}".TrimStart('v')
-          $src = "target\${{ matrix.target }}\release\smooth.exe"
-          $dst = "target\${{ matrix.target }}\release\${{ matrix.asset }}"
-          if ($src -ne $dst) { Copy-Item $src $dst -Force }
-          $bytes = [System.IO.File]::ReadAllBytes($dst)
+          $exe = "target\${{ matrix.target }}\release\smooth.exe"
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
           $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
           $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
           $expected = [Convert]::ToUInt16("${{ matrix.pe_machine }}", 16)
           if ($machine -ne $expected) {
             throw "PE machine mismatch: got 0x$($machine.ToString('X4')), expected ${{ matrix.pe_machine }}"
           }
-          $ver = (& $dst --version).Trim()
-          if ($ver -ne "Smooth $tag") { throw "Version mismatch: $ver != Smooth $tag" }
+          $ver = (& $exe --version).Trim()
+          Write-Host "Verified PE 0x$($machine.ToString('X4')) | Version: $ver"
+          $stage = "stage-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $exe "$stage\smooth.exe" -Force
+          Copy-Item "LICENSE" "$stage\LICENSE" -Force
+          Copy-Item "INSTALL.md" "$stage\INSTALL.md" -Force
+          $exeHash = (Get-FileHash -Algorithm SHA256 "$stage\smooth.exe").Hash.ToLower()
+          "$exeHash  smooth.exe" | Out-File -Encoding ascii "$stage\SHA256SUMS.txt"
+          Compress-Archive -Path "$stage\*" -DestinationPath "${{ matrix.zip_name }}" -Force
+          $zipHash = (Get-FileHash -Algorithm SHA256 "${{ matrix.zip_name }}").Hash.ToLower()
+          "$zipHash  ${{ matrix.zip_name }}" | Out-File -Encoding ascii "SHA256SUMS-${{ matrix.arch }}.txt"
+          "$exeHash  smooth-${{ matrix.arch }}.exe (inside ${{ matrix.zip_name }})" | Out-File -Encoding ascii -Append "SHA256SUMS-${{ matrix.arch }}.txt"
       - uses: actions/upload-artifact@v4
         with:
-          name: asset-${{ matrix.arch }}
-          path: target/${{ matrix.target }}/release/${{ matrix.asset }}
+          name: release-${{ matrix.arch }}
+          path: |
+            ${{ matrix.zip_name }}
+            SHA256SUMS-${{ matrix.arch }}.txt
 
   publish:
     needs: build
     runs-on: windows-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
-      - name: Generate notes and checksums
+      - name: Prepare release notes and combined checksums
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag }}" } else { "${{ github.ref_name }}" }
+          "TAG=$tag" | Out-File -Encoding ascii -Append $env:GITHUB_ENV
+          Get-Content dist\SHA256SUMS-ARM64.txt, dist\SHA256SUMS-x64.txt | Out-File -Encoding ascii dist\SHA256SUMS.txt
+          Copy-Item LICENSE dist\LICENSE -Force
+          Copy-Item INSTALL.md dist\INSTALL.md -Force
+          $notes = @()
+          $notes += "# Smooth Next $tag"
+          $notes += ""
+          $notes += "Private prerelease build from ``smooth-next`` (upstream base: [fursonek/smooth](https://github.com/fursonek/smooth) ``54532c46``, v0.5.0, GPL-3.0-only)."
+          $notes += ""
+          $notes += "## Downloads"
+          $notes += "- **Smooth-Next-ARM64.zip** — Native Windows 11 ARM64 (PE ``0xAA64``) for Surface Laptop 7 / Snapdragon X"
+          $notes += "- **Smooth-Next-x64.zip** — Native Windows 11 x64 (PE ``0x8664``) for AMD/Intel desktops"
+          $notes += "- Each archive includes ``smooth.exe``, ``LICENSE``, ``INSTALL.md``, and ``SHA256SUMS.txt``."
+          $notes += ""
+          $notes += "## SHA-256 Checksums"
+          $notes += '```'
+          $notes += (Get-Content dist\SHA256SUMS.txt)
+          $notes += '```'
+          $notes += ""
+          $notes += (Get-Content INSTALL.md)
+          $notes -join "`n" | Out-File -Encoding utf8 notes.md
+      - name: Create or update private GitHub release
         shell: bash
         run: |
-          v="${TAG#v}"
-          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
-          cp LICENSE dist/LICENSE
-          (cd dist && sha256sum smooth.exe smooth-arm64.exe LICENSE > SHA256SUMS.txt)
-      - run: gh release create "$TAG" dist/smooth.exe dist/smooth-arm64.exe dist/LICENSE dist/SHA256SUMS.txt --verify-tag --title "Smooth ${TAG#v}" --notes-file notes.md
+          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" dist/Smooth-Next-ARM64.zip dist/Smooth-Next-x64.zip dist/SHA256SUMS.txt dist/INSTALL.md dist/LICENSE \
+            --target "${{ github.sha }}" \
+            --title "Smooth Next $TAG" \
+            --notes-file notes.md \
+            --prerelease

@@ -42,7 +42,7 @@ jobs:
             pe_machine: "0x8664"
           - arch: arm64
             target: aarch64-pc-windows-msvc
-            runner: windows-11-arm
+            runner: windows-11-vs2026-arm
             pe_machine: "0xAA64"
     runs-on: ${{ matrix.runner }}
     steps:
@@ -70,7 +70,7 @@ jobs:
           Write-Host "Verified PE machine 0x$($machine.ToString('X4')) for $exe"
           & $exe --version
           $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
-          "$hash  smooth-${{ matrix.arch }}.exe" | Out-File -Encoding ascii "target\${{ matrix.target }}\release\SHA256SUMS-${{ matrix.arch }}.txt"
+          "$hash  smooth.exe" | Out-File -Encoding ascii "target\${{ matrix.target }}\release\SHA256SUMS-${{ matrix.arch }}.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: smooth-${{ matrix.arch }}

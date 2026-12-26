@@ -66,7 +66,9 @@ impl GestureConfig {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GestureEvent {
     None,
-    SwitchAppStart { progress: f32 },
+    SwitchAppStart {
+        progress: f32,
+    },
     SwitchAppMove {
         progress: f32,
         delta_x: f32,

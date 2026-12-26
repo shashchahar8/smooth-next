@@ -242,6 +242,7 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    pub google_keep: bool,
     pub focus_minutes: i64,
 }
 
@@ -369,7 +370,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, google_keep: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -500,6 +501,14 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn keep_shortcut_defaults_on_and_can_be_hidden() {
+        let mut c = Config::parse("[home]\ncalendar = false");
+        assert!(c.home.google_keep);
+        c.home.google_keep = false;
+        assert!(!Config::parse(&toml::to_string_pretty(&c).unwrap()).home.google_keep);
     }
 
     #[test]

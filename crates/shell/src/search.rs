@@ -114,6 +114,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
+    if st.cfg.home.google_keep && (q.eq_ignore_ascii_case("keep") || q.eq_ignore_ascii_case("google keep")) {
+        v.push(hit("Google Keep", tr("Open in the browser"), IconRef::Glyph(g::EDIT), tr("Web"), Act::Url(smooth_core::google::KEEP_URL.into()), 975));
+    }
     for a in &st.apps {
         if let Some(s) = search::score(q, &a.name) {
             // Something already open or pinned is more likely to be meant.
@@ -199,6 +202,16 @@ mod tests {
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
+    }
+    #[test]
+    fn keep_opens_only_the_official_site_when_enabled() {
+        let mut st = state();
+        let has_keep = |st: &State, q: &str| results(st, q).iter().any(|h| matches!(&h.act, Act::Url(url) if url == "https://keep.google.com/"));
+        assert!(has_keep(&st, " Keep "));
+        assert!(has_keep(&st, "GOOGLE KEEP"));
+        assert!(!has_keep(&st, "keep private notes"));
+        st.cfg.home.google_keep = false;
+        assert!(!has_keep(&st, "keep"));
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

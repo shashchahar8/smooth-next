@@ -527,3 +527,4 @@ This does not revoke access in Google = To nie cofa dostępu na koncie Google
 Disconnect = Rozłącz
 Google OAuth client ID = Identyfikator klienta OAuth Google
 Desktop app client ID. Press Enter to save. = Identyfikator klienta aplikacji komputerowej. Naciśnij Enter, aby zapisać.
+Open Google Keep in your browser = Otwórz Google Keep w przeglądarce

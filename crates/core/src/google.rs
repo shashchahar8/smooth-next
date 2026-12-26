@@ -6,6 +6,8 @@ use crate::search::encode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Browser-only shortcut. Keep is separate from the Calendar and Tasks OAuth grant.
+pub const KEEP_URL: &str = "https://keep.google.com/";
 pub const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const CALENDAR_BASE: &str = "https://www.googleapis.com/calendar/v3";

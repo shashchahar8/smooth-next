@@ -1064,7 +1064,7 @@ impl App {
     }
 
     pub fn gesture(&mut self, ev: smooth_core::gestures::GestureEvent) {
-        use smooth_core::gestures::GestureEvent::*;
+        use smooth_core::gestures::GestureEvent::{DismissPanel, ShowDesktop, SwitchAppCancel, SwitchAppEnd, SwitchAppMove, SwitchAppStart, SwitchDesktopEnd, WorkspaceOverview};
         use smooth_platform::{desktops, touchpad};
         if !self.st.cfg.gestures.enabled || self.game || self.run.trial || self.run.hands_off || keys::SWITCHING.load(Relaxed) {
             self.cancel_swipe();

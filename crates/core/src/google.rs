@@ -6,6 +6,8 @@ use crate::search::encode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Browser-only shortcut. Keep is separate from the Calendar and Tasks OAuth grant.
+pub const KEEP_URL: &str = "https://keep.google.com/";
 pub const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 pub const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 pub const CALENDAR_BASE: &str = "https://www.googleapis.com/calendar/v3";
@@ -464,7 +466,7 @@ pub fn sha256(msg: &[u8]) -> [u8; 32] {
         buf.push(0);
     }
     buf.extend_from_slice(&((msg.len() as u64) * 8).to_be_bytes());
-    for chunk in buf.chunks_exact(64) {
+    for chunk in buf.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());

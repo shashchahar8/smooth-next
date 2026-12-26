@@ -164,7 +164,7 @@ impl App {
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
-                self.place_caret(n, slot, f, x, true);
+                self.place_caret(n, slot, f, (x, y), true);
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::Island(i) => {
@@ -254,7 +254,7 @@ impl App {
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
-            if self.switch_cursor.is_none() {
+            if self.switch_cursor.is_none() && self.swipe.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.st.selected = i;
                     self.dirty |= topic::VIEW;
@@ -376,7 +376,7 @@ impl App {
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                self.place_caret(n, slot, *f, (x, y), win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
             }
             _ => {
@@ -637,6 +637,7 @@ impl App {
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
             What::Start => Some(Field::Search),
+            What::Scratchpad if self.st.note_status != NoteStatus::Locked => Some(Field::Scratchpad),
             What::Clips => Some(Field::Clips),
             _ => None,
         }
@@ -652,22 +653,30 @@ impl App {
         }
         self.dirty |= topic::EDIT;
     }
-    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, x: f32, select: bool) {
-        let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
+    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, (x, y): (f32, f32), select: bool) {
+        let Some(s) = self.screens[n].surface(slot) else { return };
+        let Some((r, size)) = s.page.edit(f) else { return };
+        let (left, top) = (r.x + s.rect.x, r.y + s.rect.y);
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
         let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
-        t.place(sh.char_at(&shown, size, 400, x - left), select);
+        let at = if f == Field::Scratchpad { sh.note_at(&shown, size, r.w, x - left, y - top) } else { sh.char_at(&shown, size, 400, x - left) };
+        t.place(at, select);
         self.dirty |= topic::EDIT;
     }
     /// Typing into a field; `true` when it changed the text.
     fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let host = self.link_host();
         let t = self.st.drafts.entry(f).or_default();
-        let before = t.text.clone();
+        let before = t.clone();
         match k {
             VK_LEFT => t.go(if ctrl { Move::WordLeft } else { Move::Left }, shift),
             VK_RIGHT => t.go(if ctrl { Move::WordRight } else { Move::Right }, shift),
+            VK_HOME | VK_END if f == Field::Scratchpad && !ctrl => {
+                let at =
+                    if k == VK_HOME { t.before(t.caret).rfind('\n').map_or(0, |p| t.text[..p].chars().count() + 1) } else { t.caret + t.text.chars().skip(t.caret).take_while(|&c| c != '\n').count() };
+                t.place(at, shift);
+            }
             VK_HOME => t.go(Move::Start, shift),
             VK_END => t.go(Move::End, shift),
             VK_BACK => t.delete(if ctrl { Move::WordLeft } else { Move::Left }),
@@ -685,13 +694,45 @@ impl App {
             }
             VK_V if ctrl => {
                 if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
-                    t.insert(&s);
+                    if f == Field::Scratchpad {
+                        self.st.note_limit = !t.insert_lines(&s);
+                    } else {
+                        t.insert(&s);
+                    }
+                }
+            }
+            VK_UP | VK_DOWN if f == Field::Scratchpad => {
+                if let Some((r, size)) = self.screens.iter().filter_map(|s| s.surface(Slot::Sheet)).find_map(|s| s.page.edit(f)) {
+                    let at = self.gfx.shared.note_vertical(&t.text, size, r.w, t.caret, k == VK_DOWN);
+                    t.place(at, shift);
+                }
+            }
+            VK_RETURN if f == Field::Scratchpad => self.st.note_limit = !t.insert_lines("\n"),
+            VK_Z if ctrl && f == Field::Scratchpad => {
+                if let Some(old) = self.st.note_undo.pop() {
+                    *t = old;
                 }
             }
             _ => return false,
         }
         self.dirty |= topic::EDIT;
-        self.st.drafts[&f].text != before
+        let changed = t.text != before.text;
+        if changed && f == Field::Scratchpad {
+            self.st.note_limit = false;
+            if k != VK_Z {
+                self.remember_note(before);
+            }
+        }
+        changed
+    }
+
+    fn remember_note(&mut self, before: TextBox) {
+        let undo = &mut self.st.note_undo;
+        if undo.len() == 32 {
+            undo.remove(0);
+        }
+        undo.push(before);
+        self.st.note_limit = false;
     }
     pub fn typed(&mut self, c: char) {
         if c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
@@ -705,7 +746,20 @@ impl App {
         }
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
-        self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
+        let t = self.st.drafts.entry(f).or_default();
+        let mut buffer = [0; 4];
+        let text = c.encode_utf8(&mut buffer);
+        if f == Field::Scratchpad {
+            let before = t.clone();
+            if !t.insert_lines(text) {
+                self.st.note_limit = true;
+                self.dirty |= topic::EDIT;
+                return;
+            }
+            self.remember_note(before);
+        } else {
+            t.insert(text);
+        }
         self.dirty |= topic::EDIT;
         self.edited(f);
     }
@@ -720,6 +774,11 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Scratchpad if !matches!(self.st.note_status, NoteStatus::Locked | NoteStatus::Temporary) => {
+                self.st.note_status = NoteStatus::Pending;
+                self.unsaved.scratchpad = true;
+                self.after(Tick::Save, 500);
+            }
             _ => {}
         }
     }
@@ -763,6 +822,17 @@ impl App {
                 }
                 return;
             }
+            VK_S if ctrl && self.panel() == Some(&What::Scratchpad) => {
+                self.save_note();
+                self.copy_note_to_folder();
+                return;
+            }
+            VK_RETURN if self.focus.is_none() && self.st.field == Some(Field::Scratchpad) => {
+                if self.edit_key(Field::Scratchpad, k, ctrl, shift) {
+                    self.edited(Field::Scratchpad);
+                }
+                return;
+            }
             VK_RETURN if self.focus.is_none() => {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
@@ -786,7 +856,7 @@ impl App {
             if self.edit_key(f, k, ctrl, shift) {
                 self.edited(f);
             }
-            if !matches!(k, VK_UP | VK_DOWN) {
+            if f == Field::Scratchpad || !matches!(k, VK_UP | VK_DOWN) {
                 return;
             }
         }
@@ -997,23 +1067,9 @@ impl App {
                 self.volume_shown();
             }
             Key::Switch(back) => {
+                self.cancel_swipe();
                 if self.st.switch.is_empty() {
-                    self.windows();
-                    let entries: Vec<smooth_core::switcher::WinEntry> = self
-                        .st
-                        .wins
-                        .iter()
-                        .map(|w| {
-                            let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
-                            smooth_core::switcher::WinEntry { hwnd: w.hwnd, app_name: self.st.app_name(&app_id), app_id, title: w.title.clone(), monitor: w.monitor, minimized: w.minimized }
-                        })
-                        .collect();
-                    let mon = self.st.cfg.switcher.current_monitor_only.then(|| self.here());
-                    let filtered: Vec<smooth_core::switcher::WinEntry> = entries.into_iter().filter(|e| mon.is_none_or(|m| e.monitor == m)).collect();
-                    self.switch_all = if self.st.cfg.switcher.group_by_app { smooth_core::switcher::order_grouped(&filtered) } else { filtered.iter().map(|e| e.hwnd).collect() };
-                    self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
-                    self.st.drafts.remove(&Field::Filter);
+                    self.begin_switch();
                     // A quick press switches at once, without flashing the overlay.
                     let delay = self.st.cfg.switcher.delay_ms.clamp(0, 500) as u64;
                     self.after(Tick::Switcher, delay);
@@ -1030,6 +1086,97 @@ impl App {
             }
         }
     }
+    fn begin_switch(&mut self) {
+        self.windows();
+        let entries: Vec<smooth_core::switcher::WinEntry> = self
+            .st
+            .wins
+            .iter()
+            .map(|w| {
+                let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+                smooth_core::switcher::WinEntry { hwnd: w.hwnd, app_name: self.st.app_name(&app_id), app_id, title: w.title.clone(), monitor: w.monitor, minimized: w.minimized }
+            })
+            .collect();
+        let mon = self.st.cfg.switcher.current_monitor_only.then(|| self.here());
+        let filtered: Vec<smooth_core::switcher::WinEntry> = entries.into_iter().filter(|e| mon.is_none_or(|m| e.monitor == m)).collect();
+        self.switch_all = if self.st.cfg.switcher.group_by_app { smooth_core::switcher::order_grouped(&filtered) } else { filtered.iter().map(|e| e.hwnd).collect() };
+        self.st.switch = self.switch_all.clone();
+        self.st.selected = 0;
+        self.st.drafts.remove(&Field::Filter);
+    }
+
+    pub fn touchpad(&mut self) {
+        let cfg = &self.st.cfg.gestures;
+        if cfg.enabled && !self.run.trial && !self.run.hands_off && !self.game {
+            smooth_platform::touchpad::start(cfg.clone(), self.link.post(crate::jobs::Msg::Gesture));
+        } else {
+            self.cancel_swipe();
+            smooth_platform::touchpad::stop();
+        }
+    }
+
+    pub fn cancel_swipe(&mut self) {
+        if self.swipe.take().is_some() {
+            self.cancel(Tick::SwipeTimeout);
+            self.st.switch.clear();
+            self.switch_all.clear();
+            if self.panel() == Some(&What::Switcher) {
+                self.close(false);
+            }
+        }
+    }
+
+    fn preview_swipe(&mut self, progress: f32) {
+        self.swipe = Some(progress);
+        self.st.selected = smooth_core::switcher::gesture_target(0, self.st.switch.len(), progress, 0.0);
+        self.dirty |= topic::VIEW;
+        self.later(Tick::SwipeTimeout, 1500);
+    }
+
+    pub fn gesture(&mut self, ev: smooth_core::gestures::GestureEvent) {
+        use smooth_core::gestures::GestureEvent::{DismissPanel, ShowDesktop, SwitchAppCancel, SwitchAppEnd, SwitchAppMove, SwitchAppStart, SwitchDesktopEnd, WorkspaceOverview};
+        use smooth_platform::{desktops, touchpad};
+        if !self.st.cfg.gestures.enabled || self.game || self.run.trial || self.run.hands_off || keys::SWITCHING.load(Relaxed) {
+            self.cancel_swipe();
+            return;
+        }
+        let three = || touchpad::windows_three_finger_mode() == Some(0);
+        let four = || touchpad::windows_four_finger_mode() == Some(0);
+        match ev {
+            SwitchAppStart { progress } if self.panel().is_none() && self.st.switch.is_empty() && three() => {
+                self.begin_switch();
+                if self.st.switch.len() < 2 {
+                    self.st.switch.clear();
+                    self.switch_all.clear();
+                    return;
+                }
+                self.preview_swipe(progress);
+                self.open(What::Switcher, Some(self.here()), None);
+            }
+            SwitchAppMove { progress, .. } if self.swipe.is_some() => self.preview_swipe(progress),
+            SwitchAppEnd { commit, velocity_x } => {
+                if let Some(progress) = self.swipe {
+                    let i = smooth_core::switcher::gesture_target(0, self.st.switch.len(), progress, velocity_x);
+                    let target = self.st.switch.get(i).copied();
+                    self.cancel_swipe();
+                    if let Some(h) = target.filter(|_| commit && i != 0) {
+                        wins::activate(h);
+                    }
+                }
+            }
+            SwitchAppCancel => self.cancel_swipe(),
+            ShowDesktop if self.panel().is_none() && three() && !keys::busy() => desktops::show_desktop(),
+            WorkspaceOverview if self.panel().is_none() && three() && four() && !keys::busy() => {
+                desktops::open_task_view();
+            }
+            DismissPanel if four() => self.close(false),
+            SwitchDesktopEnd { direction, .. } if self.panel().is_none() && four() && !keys::busy() => {
+                desktops::switch_adjacent(direction);
+            }
+            _ => {}
+        }
+    }
+
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
         if n > 0 {
@@ -1168,7 +1315,19 @@ impl App {
             }
             (Ask::Text(t), Act::Field(f)) => {
                 self.set_field(Some(*f));
-                self.st.drafts.insert(*f, TextBox::new(&t));
+                if *f == Field::Scratchpad {
+                    let mut replacement = TextBox::default();
+                    if !replacement.insert_lines(&t) {
+                        self.st.note_limit = true;
+                        self.dirty |= topic::EDIT;
+                        return;
+                    }
+                    if let Some(old) = self.st.drafts.insert(*f, replacement) {
+                        self.remember_note(old);
+                    }
+                } else {
+                    self.st.drafts.insert(*f, TextBox::new(&t));
+                }
                 self.dirty |= topic::EDIT;
                 self.edited(*f);
             }

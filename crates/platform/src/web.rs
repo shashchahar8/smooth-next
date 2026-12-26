@@ -86,7 +86,7 @@ pub fn json_request(method: &str, url: &str, bearer: Option<&str>, body: Option<
 fn ptr_in_slice(ptr: *const u16, len: usize, base: &[u16]) -> bool {
     let start = ptr as usize;
     let b_start = base.as_ptr() as usize;
-    let b_end = b_start + base.len() * size_of::<u16>();
+    let b_end = b_start + std::mem::size_of_val(base);
     len.checked_mul(size_of::<u16>()).is_some_and(|bytes| start >= b_start && start.checked_add(bytes).is_some_and(|end| end <= b_end))
 }
 
@@ -125,7 +125,7 @@ pub fn request(
         } else {
             let start = u.lpszUrlPath.0 as usize;
             let base = wide.as_ptr() as usize;
-            let end = base + wide.len() * size_of::<u16>();
+            let end = base + std::mem::size_of_val(wide.as_slice());
             if start < base || start > end {
                 return Err(E_INVALIDARG.into());
             }

@@ -30,21 +30,21 @@ unsafe fn take_and_free(output: &mut CRYPT_INTEGER_BLOB, clear_before_free: bool
 
 /// Encrypt `plain` with DPAPI (no UI prompts, user scope).
 pub fn protect(plain: &[u8], label: &str) -> Result<Vec<u8>> {
-    let mut input = CRYPT_INTEGER_BLOB { cbData: plain.len().min(u32::MAX as usize) as u32, pbData: plain.as_ptr() as *mut u8 };
+    let input = CRYPT_INTEGER_BLOB { cbData: plain.len().min(u32::MAX as usize) as u32, pbData: plain.as_ptr() as *mut u8 };
     let mut output = CRYPT_INTEGER_BLOB::default();
     let desc = HSTRING::from(label);
     unsafe {
-        CryptProtectData(&mut input, &desc, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
+        CryptProtectData(&input, &desc, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
         Ok(take_and_free(&mut output, false))
     }
 }
 
 /// Decrypt a blob previously produced by `protect`, zeroizing the native buffer before freeing.
 pub fn unprotect(cipher: &[u8]) -> Result<Vec<u8>> {
-    let mut input = CRYPT_INTEGER_BLOB { cbData: cipher.len().min(u32::MAX as usize) as u32, pbData: cipher.as_ptr() as *mut u8 };
+    let input = CRYPT_INTEGER_BLOB { cbData: cipher.len().min(u32::MAX as usize) as u32, pbData: cipher.as_ptr() as *mut u8 };
     let mut output = CRYPT_INTEGER_BLOB::default();
     unsafe {
-        CryptUnprotectData(&mut input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
+        CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)?;
         Ok(take_and_free(&mut output, true))
     }
 }

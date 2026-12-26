@@ -139,10 +139,33 @@ impl Shared {
     }
     /// Which character is at `x`.
     pub fn char_at(&self, text: &str, size: f32, weight: u16, x: f32) -> usize {
+        self.hit_text(text, size, weight, None, x, 1.0)
+    }
+
+    pub fn note_at(&self, text: &str, size: f32, width: f32, x: f32, y: f32) -> usize {
+        self.hit_text(text, size, 400, Some(width), x, y)
+    }
+
+    pub fn note_vertical(&self, text: &str, size: f32, width: f32, caret: usize, down: bool) -> usize {
+        let Ok(l) = self.layout(text, size, 400, Some(width)) else { return caret };
+        let at = text.chars().take(caret).map(char::len_utf16).sum::<usize>() as u32;
+        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        if unsafe { l.HitTestTextPosition(at, false, &mut x, &mut y, &mut m) }.is_err() {
+            return caret;
+        }
+        let row = if down { y + m.height * 1.5 } else { y - m.height * 0.5 };
+        if row < 0.0 {
+            0
+        } else {
+            self.note_at(text, size, width, x, row)
+        }
+    }
+
+    fn hit_text(&self, text: &str, size: f32, weight: u16, width: Option<f32>, x: f32, y: f32) -> usize {
         unsafe {
             let (mut trail, mut inside, mut m) = (BOOL(0), BOOL(0), DWRITE_HIT_TEST_METRICS::default());
-            let Ok(l) = self.layout(text, size, weight, None) else { return 0 };
-            if l.HitTestPoint(x, 1.0, &mut trail, &mut inside, &mut m).is_err() {
+            let Ok(l) = self.layout(text, size, weight, width) else { return 0 };
+            if l.HitTestPoint(x, y, &mut trail, &mut inside, &mut m).is_err() {
                 return 0;
             }
             let u16s = m.textPosition as usize + if trail.as_bool() { m.length as usize } else { 0 };
@@ -345,6 +368,47 @@ impl<'a> Painter<'a> {
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
+    }
+    /// Draw a wrapped editor, using the same DirectWrite layout for the text, selection and caret.
+    /// Returns the text origin and caret, in the panel's coordinates.
+    pub fn note(&mut self, text: &str, a: Rect, size: f32, colors: (Color, Color), caret: usize, anchor: usize) -> (Rect, Rect) {
+        let fallback = rect(a.x, a.y, 1.6, size * 1.4);
+        let Ok(layout) = self.gfx.shared.layout(text, size, 400, Some(a.w)) else { return (a, fallback) };
+        let unit = |n: usize| text.chars().take(n).map(char::len_utf16).sum::<usize>() as u32;
+        let (at, other) = (unit(caret), unit(anchor));
+        let (mut x, mut y, mut metrics) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        unsafe {
+            if layout.HitTestTextPosition(at, false, &mut x, &mut y, &mut metrics).is_err() {
+                return (a, fallback);
+            }
+        }
+        let h = metrics.height.max(size * 1.2);
+        let offset = (y + h - a.h).max(0.0);
+        let origin = a.offset(0.0, -offset);
+        self.clip(a);
+        if at != other {
+            let mut count = 0;
+            let start = at.min(other);
+            let len = at.abs_diff(other);
+            unsafe {
+                let _ = layout.HitTestTextRange(start, len, origin.x, origin.y, None, &mut count);
+                if count > 0 {
+                    let mut boxes = vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
+                    if layout.HitTestTextRange(start, len, origin.x, origin.y, Some(&mut boxes), &mut count).is_ok() {
+                        for b in boxes {
+                            self.fill(rect(b.left, b.top, b.width.max(2.0), b.height), 2.0, colors.1);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(brush) = self.brush(colors.0) {
+            unsafe {
+                self.dc.DrawTextLayout(v2(origin.x, origin.y), &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            }
+        }
+        self.unclip();
+        (origin, rect(origin.x + x.min(a.w - 1.6), origin.y + y, 1.6, h))
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.gfx.shared.measure(s, size, weight, None).0

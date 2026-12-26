@@ -20,11 +20,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteStatus {
+    Ready,
+    Pending,
+    Failed,
+    Locked,
+    Temporary,
+}
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Island(Island),
     Home,
+    Scratchpad,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -100,6 +110,7 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    Scratchpad,
     Todo,
     Agenda,
     Timer,
@@ -107,6 +118,7 @@ pub enum Field {
     Town,
     Github,
     Calendar,
+    GoogleClient,
     /// A file or address with limits.
     Limits,
     Name,
@@ -188,6 +200,12 @@ pub enum Act {
     Day(Date),
     Month,
     EventDelete(usize),
+    NoteFolder,
+    NoteSync(bool),
+    NewNote,
+    GoogleConnect,
+    GoogleSync,
+    GoogleDisconnect,
     Field(Field),
     Submit(Field),
     Slide(Slide),
@@ -389,6 +407,10 @@ pub struct State {
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
+    pub feed_events: Vec<Event>,
+    pub google: smooth_core::google::GoogleCache,
+    pub google_busy: bool,
+    pub google_error: bool,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
@@ -407,6 +429,10 @@ pub struct State {
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
+    pub note_status: NoteStatus,
+    pub note_undo: Vec<TextBox>,
+    pub note_limit: bool,
+    pub note_copy: crate::drive_notes::CopyState,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
@@ -474,6 +500,10 @@ impl State {
             weather: None,
             towns: vec![],
             events: vec![],
+            feed_events: vec![],
+            google: Default::default(),
+            google_busy: false,
+            google_error: false,
             own: vec![],
             todos: vec![],
             stash: Default::default(),
@@ -490,6 +520,10 @@ impl State {
             day: Date::of(now),
             month: false,
             drafts: Default::default(),
+            note_status: NoteStatus::Ready,
+            note_undo: Vec::new(),
+            note_limit: false,
+            note_copy: Default::default(),
             field: None,
             results: vec![],
             clips: vec![],
@@ -624,6 +658,17 @@ impl State {
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
     }
+    pub fn rebuild_events(&mut self) {
+        self.events.clone_from(&self.feed_events);
+        self.events.extend(self.google.events.iter().map(|e| e.to_ics_event()));
+        self.events.sort_by(|a, b| (a.start, a.end, &a.title, &a.place, a.all_day).cmp(&(b.start, b.end, &b.title, &b.place, b.all_day)));
+        self.events.dedup();
+    }
+
+    pub fn google_tasks(&self) -> impl Iterator<Item = &smooth_core::google::GoogleTask> {
+        self.google.tasks.iter().filter(|t| !t.done)
+    }
+
     /// An event starting within the hour.
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
@@ -671,6 +716,24 @@ mod tests {
         // With a single bar nothing may go missing.
         st.cfg.bar.all_screens = false;
         assert_eq!(shown(&st, 1), "pin0 a2 b1");
+    }
+    #[test]
+    fn google_and_ics_survive_independent_refreshes() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None });
+        st.google = smooth_core::google::mock_fixture(st.now);
+        let n = st.google.events.len();
+        st.feed_events.push(st.google.events[0].to_ics_event());
+        st.rebuild_events();
+        assert_eq!(st.events.len(), n);
+        assert_eq!(st.google_tasks().count(), 1);
+        st.feed_events.clear();
+        st.rebuild_events();
+        assert_eq!(st.events.len(), n);
+        st.feed_events.push(st.events[0].clone());
+        st.google = Default::default();
+        st.rebuild_events();
+        assert_eq!(st.events.len(), 1);
+        assert_eq!(st.google_tasks().count(), 0);
     }
     #[test]
     fn a_holiday_lasts_all_day() {

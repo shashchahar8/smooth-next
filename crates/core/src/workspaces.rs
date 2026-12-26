@@ -193,7 +193,7 @@ impl WorkspaceStore {
                 name_score.max(app_score).map(|s| (i, s))
             })
             .collect();
-        hits.sort_by(|a, b| b.1.cmp(&a.1));
+        hits.sort_by_key(|a| std::cmp::Reverse(a.1));
         hits
     }
 }

@@ -62,7 +62,8 @@ impl Desktops {
 }
 
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
-    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() } } }
+    let ki = KEYBDINPUT { dwExtraInfo: crate::keys::OURS, wVk: vk, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() };
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }
 }
 
 /// Switches to the adjacent virtual desktop (`delta < 0` left, `delta > 0` right) via documented OS shortcut.
@@ -80,6 +81,14 @@ pub fn switch_adjacent(delta: i32) {
 /// Creates a new Windows virtual desktop using `Win+Ctrl+D`.
 pub fn create_desktop() {
     let seq = [key(VK_LWIN, false), key(VK_CONTROL, false), key(VK_D, false), key(VK_D, true), key(VK_CONTROL, true), key(VK_LWIN, true)];
+    unsafe {
+        SendInput(&seq, size_of::<INPUT>() as i32);
+    }
+}
+
+/// Toggle the Windows desktop with Win+D without triggering our own Win-key hook.
+pub fn show_desktop() {
+    let seq = [key(VK_LWIN, false), key(VK_D, false), key(VK_D, true), key(VK_LWIN, true)];
     unsafe {
         SendInput(&seq, size_of::<INPUT>() as i32);
     }

@@ -11,7 +11,7 @@
 
 ## Safe Side-by-Side Trial (Does NOT Modify Your Existing Smooth Install)
 
-1. Extract the zip to a new folder (e.g. `C:\Tools\SmoothNext\`). Do **not** overwrite your existing Smooth folder.
+1. Extract the zip to a new folder (e.g. `C:\Tools\SmoothNext`). Do **not** overwrite your existing Smooth folder.
 2. Open PowerShell in that folder and launch with an isolated data directory and `--try`:
    ```powershell
    $env:SMOOTH_HOME = "$env:TEMP\smooth-next-trial"
@@ -47,5 +47,8 @@ To keep it separate from your original Smooth v0.5.0 config, continue setting `S
 - **Alt+Tab Layouts (Grid / Carousel / Compact):** *Settings → Shortcuts → Alt+Tab switcher*
 - **Precision Touchpad Gestures:** *Settings → Shortcuts → Precision touchpad gestures*. Set Windows Settings → Bluetooth & devices → Touchpad → **Three-finger swipe** (and optionally Four-finger swipe) to **Nothing** so Windows does not compete with Smooth's Raw Input observer.
 - **Workspaces Island:** *Settings → Bar → Islands → Workspaces*
-- **Google Calendar & Tasks (OAuth 2.0 PKCE):** Create a Google Cloud Desktop OAuth Client ID (read-only scopes by default) and configure `[google]` in `config.toml`. Tokens are stored encrypted via Windows DPAPI.
+- **Google Calendar & Tasks (OAuth 2.0 PKCE):** In a normal session (not `--try`), open *Settings → Weather and accounts → Google Calendar and Tasks*. Enable the Calendar and Tasks APIs in your Google Cloud project, create a Desktop app OAuth client, and enter its client ID. Press Enter, choose **Connect** and approve read-only access in your browser. Never paste a client secret or token. Events appear in the agenda and open tasks in To do. Disconnect clears local credentials and cached data, not the Google account grant. Tokens and the offline cache use Windows DPAPI.
+- **Quick note:** Right-click the bar, click the pencil in Home, or type `note` in Start. This is a single local scratchpad (up to 65,536 characters). Enter adds a line, Ctrl+Z undoes, Ctrl+S saves, and Esc closes. Changes autosave in a normal session to `scratchpad.dpapi` under the Smooth profile, protected by Windows DPAPI. Trial notes are temporary. Copying text uses the regular Windows clipboard and may enter clipboard history.
+- **Optional Drive copies:** Install Google Drive for desktop and sign in. In **Settings → Home → Quick note**, choose a private folder inside the correct account's My Drive. Turn on **Sync Quick notes** to copy the current and subsequent non-empty notes as readable Markdown. This is one-way, not a cloud backup of your entire profile. Wait for the folder status, then use **+** to start a fresh note. The previous Markdown file stays in the folder and an encrypted local archive stays in the profile. Verify the upload in Drive and check that your agent can read that folder. Turning sync off stops future copies; it does not delete existing ones. For automatic retry, leave Smooth running. Never point this at a shared folder unless you want all its members to read the notes.
+- **Google Keep:** Click the globe beside the pencil in the pill's Home panel or type `keep` in Start. Both open Google Keep in the default browser. Smooth does not read, sync or store Keep notes. Hide both shortcuts under *Settings → Home → Google Keep*.
 - **Hermes / Cael Connector:** Disabled by default; configure `[hermes]` in `config.toml` with HTTPS (or opt-in loopback).

@@ -64,6 +64,12 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    let note = head.cut_right(36.0).center(34.0, 34.0);
+    ui.icon_button(note, g::EDIT, tr("Quick note"), Act::Open(What::Scratchpad));
+    if h.google_keep {
+        let keep = head.cut_right(36.0).center(34.0, 34.0);
+        ui.icon_button(keep, g::GLOBE, tr("Open Google Keep in your browser"), Act::Url(smooth_core::google::KEEP_URL.into()));
+    }
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.p.fill(b, 15.0, c.accent.alpha(0.18));
@@ -92,7 +98,7 @@ pub fn draw(ui: &mut Ui) {
             .map(|t| {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
-                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
+                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count() + st.google_tasks().count()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
@@ -232,7 +238,7 @@ fn timer(ui: &mut Ui, r: Rect) {
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
-        Tab::Todo => st.todos.len(),
+        Tab::Todo => st.todos.len() + st.google_tasks().count(),
         Tab::Notes => st.notes.len(),
     }
 }
@@ -305,6 +311,13 @@ pub fn body(ui: &mut Ui) {
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
                 ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
+            }
+            for t in st.google_tasks() {
+                let mut r = a.cut_top(h);
+                r.cut_left(8.0);
+                let label = format!("Google · {}", t.list_title);
+                ui.text(&label, r.cut_right(r.w * 0.36), 11.0, 400, c.dim);
+                ui.text(&t.title, r, 13.0, 400, c.text);
             }
         }
         Tab::Notes => {

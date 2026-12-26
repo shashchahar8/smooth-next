@@ -281,6 +281,26 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            l.toggle("Google Keep", tr("Open Google Keep in your browser"), cfg.home.google_keep, |c| c.home.google_keep ^= true);
+            l.section(tr("Quick note"));
+            if st.note_status == NoteStatus::Temporary {
+                l.note(tr("Drive sync is unavailable in trial mode."));
+            } else if st.note_status == NoteStatus::Locked {
+                l.note(tr("This note could not be opened. The saved file has not been changed."));
+            } else {
+                l.note(tr("Choose a private folder in Google Drive for desktop. Anyone with folder access can read the Markdown copies. Existing copies remain if you turn sync off."));
+                if st.note_copy.busy() {
+                    l.note(tr("Waiting for the folder…"));
+                } else {
+                    if !cfg.home.sync_notes {
+                        l.button("Google Drive", tr("Choose a folder"), tr("Choose"), Act::NoteFolder);
+                    }
+                    if !cfg.home.note_folder.is_empty() {
+                        l.note(&cfg.home.note_folder);
+                        l.switch(tr("Sync Quick notes"), tr("Copies the current note and new notes"), cfg.home.sync_notes, Act::NoteSync(!cfg.home.sync_notes));
+                    }
+                }
+            }
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
@@ -451,12 +471,27 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.section(tr("Google Calendar and Tasks"));
+            if st.google_busy {
+                l.note(tr("Connecting or syncing. Finish sign-in in your browser if prompted."));
+            } else {
+                if st.google_error {
+                    l.note(tr("Google sync failed. Check the client ID, API access and connection. Your last saved data is kept."));
+                }
+                if cfg.google.enabled {
+                    l.button(tr("Google account"), tr("Read-only calendar and tasks"), tr("Sync now"), Act::GoogleSync);
+                    l.button(tr("Remove local Google data"), tr("This does not revoke access in Google"), tr("Disconnect"), Act::GoogleDisconnect);
+                } else {
+                    l.field(tr("Google OAuth client ID"), tr("Desktop app client ID. Press Enter to save."), Field::GoogleClient, "…apps.googleusercontent.com");
+                    l.button(tr("Google account"), tr("Read-only calendar and tasks"), tr("Connect"), Act::GoogleConnect);
+                }
+            }
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
         Page::Privacy => {
             l.section(tr("What stays here"));
-            l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
+            l.note(tr("Quick notes stay on this PC unless you turn on Drive sync. The local note is encrypted. Copies in the chosen folder are readable text."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.toggle(tr("Skip API keys and private keys"), tr("Local heuristic avoids storing tokens in clipboard history"), cfg.feeds.skip_sensitive_clipboard, |c| {
                 c.feeds.skip_sensitive_clipboard ^= true

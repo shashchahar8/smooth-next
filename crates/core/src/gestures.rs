@@ -66,7 +66,9 @@ impl GestureConfig {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GestureEvent {
     None,
-    SwitchAppStart,
+    SwitchAppStart {
+        progress: f32,
+    },
     SwitchAppMove {
         progress: f32,
         delta_x: f32,
@@ -110,7 +112,8 @@ impl FrameAssembler {
             self.expected = reported_total.min(MAX_CONTACTS);
             self.timestamp_ms = timestamp_ms;
         } else if self.expected == 0 {
-            return None;
+            // A zero-count report ends a gesture unless it continues a split frame.
+            return contacts.iter().all(|c| !c.tip).then_some(TouchFrame { timestamp_ms, contacts: vec![] });
         }
         let room = self.expected.saturating_sub(self.pending.len());
         self.pending.extend(contacts.iter().take(room).copied());
@@ -231,7 +234,7 @@ impl GestureRecognizer {
                     if fingers == 3 && cfg.three_finger_switch {
                         self.mode = Mode::AppSwitch;
                         self.progress = dx * 2.5;
-                        return GestureEvent::SwitchAppStart;
+                        return GestureEvent::SwitchAppStart { progress: self.progress };
                     } else if fingers >= 4 && cfg.four_finger_desktop {
                         self.mode = Mode::DesktopSwitch;
                         self.progress = dx * 2.2;
@@ -313,6 +316,7 @@ mod tests {
         let c3 = TouchContact { id: 2, x: 0.6, y: 0.5, tip: true, confidence: true };
         assert!(a.push_report(10, 3, &[c1, c2]).is_none());
         let f = a.push_report(10, 0, &[c3]).unwrap();
+        assert!(a.push_report(20, 0, &[]).unwrap().contacts.is_empty());
         assert_eq!(f.contacts.len(), 3);
         assert_eq!(f.timestamp_ms, 10);
     }
@@ -322,7 +326,7 @@ mod tests {
         let cfg = GestureConfig { enabled: true, ..Default::default() };
         let mut r = GestureRecognizer::new();
         assert_eq!(r.feed(&fingers(0, &[0.2, 0.3, 0.4], 0.5, true), &cfg), GestureEvent::None);
-        assert_eq!(r.feed(&fingers(16, &[0.32, 0.42, 0.52], 0.5, true), &cfg), GestureEvent::SwitchAppStart);
+        assert!(matches!(r.feed(&fingers(16, &[0.32, 0.42, 0.52], 0.5, true), &cfg), GestureEvent::SwitchAppStart { progress } if progress > 0.25));
         let ev = r.feed(&fingers(32, &[0.45, 0.55, 0.65], 0.5, true), &cfg);
         assert!(matches!(ev, GestureEvent::SwitchAppMove { progress, .. } if progress > 0.5));
         let end = r.feed(&TouchFrame { timestamp_ms: 48, contacts: vec![] }, &cfg);
@@ -358,7 +362,7 @@ mod tests {
         let off = GestureConfig { enabled: false, ..Default::default() };
         let mut r = GestureRecognizer::new();
         r.feed(&fingers(0, &[0.2, 0.3, 0.4], 0.5, true), &on);
-        assert_eq!(r.feed(&fingers(16, &[0.32, 0.42, 0.52], 0.5, true), &on), GestureEvent::SwitchAppStart);
+        assert!(matches!(r.feed(&fingers(16, &[0.32, 0.42, 0.52], 0.5, true), &on), GestureEvent::SwitchAppStart { progress } if progress > 0.25));
         assert_eq!(r.feed(&fingers(32, &[0.4, 0.5, 0.6], 0.5, true), &off), GestureEvent::SwitchAppCancel);
     }
 }

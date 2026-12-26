@@ -62,7 +62,8 @@ pub enum Tick {
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
-    SwipeTimeout,\n    CopyNote,
+    SwipeTimeout,
+    CopyNote,
     Apps,
     Files,
     Towns,

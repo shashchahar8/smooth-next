@@ -2,7 +2,8 @@
 mod acts;
 mod app;
 mod clips;
-mod drive_notes;\nmod drop;
+mod drive_notes;
+mod drop;
 mod google;
 mod guard;
 mod icons;

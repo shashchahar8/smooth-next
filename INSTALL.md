@@ -11,7 +11,7 @@
 
 ## Safe Side-by-Side Trial (Does NOT Modify Your Existing Smooth Install)
 
-1. Extract the zip to a new folder (e.g. `C:\Tools\SmoothNext\`). Do **not** overwrite your existing Smooth folder.
+1. Extract the zip to a new folder (e.g. `C:\Tools\SmoothNext`). Do **not** overwrite your existing Smooth folder.
 2. Open PowerShell in that folder and launch with an isolated data directory and `--try`:
    ```powershell
    $env:SMOOTH_HOME = "$env:TEMP\smooth-next-trial"
@@ -48,5 +48,6 @@ To keep it separate from your original Smooth v0.5.0 config, continue setting `S
 - **Precision Touchpad Gestures:** *Settings → Shortcuts → Precision touchpad gestures*. Set Windows Settings → Bluetooth & devices → Touchpad → **Three-finger swipe** (and optionally Four-finger swipe) to **Nothing** so Windows does not compete with Smooth's Raw Input observer.
 - **Workspaces Island:** *Settings → Bar → Islands → Workspaces*
 - **Google Calendar & Tasks (OAuth 2.0 PKCE):** In a normal session (not `--try`), open *Settings → Weather and accounts → Google Calendar and Tasks*. Enable the Calendar and Tasks APIs in your Google Cloud project, create a Desktop app OAuth client, and enter its client ID. Press Enter, choose **Connect** and approve read-only access in your browser. Never paste a client secret or token. Events appear in the agenda and open tasks in To do. Disconnect clears local credentials and cached data, not the Google account grant. Tokens and the offline cache use Windows DPAPI.
-- **Google Keep:** Click the pencil beside Settings in the pill's Home panel or type `keep` in Start. Both open Google Keep in the default browser. Smooth does not read, sync or store Keep notes. Hide both shortcuts under *Settings → Home → Google Keep*.
+- **Quick note:** Right-click the bar, click the pencil in Home, or type `note` in Start. This is a single local scratchpad (up to 65,536 characters). Enter adds a line, Ctrl+Z undoes, Ctrl+S saves, and Esc closes. Changes autosave in a normal session to `scratchpad.dpapi` under the Smooth profile, protected by Windows DPAPI. Trial notes are temporary. Copying text uses the regular Windows clipboard and may enter clipboard history.
+- **Google Keep:** Click the globe beside the pencil in the pill's Home panel or type `keep` in Start. Both open Google Keep in the default browser. Smooth does not read, sync or store Keep notes. Hide both shortcuts under *Settings → Home → Google Keep*.
 - **Hermes / Cael Connector:** Disabled by default; configure `[hermes]` in `config.toml` with HTTPS (or opt-in loopback).

@@ -20,11 +20,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteStatus {
+    Ready,
+    Pending,
+    Failed,
+    Locked,
+    Temporary,
+}
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Island(Island),
     Home,
+    Scratchpad,
     Start,
     Code,
     /// What was copied, to choose from.
@@ -100,6 +110,7 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    Scratchpad,
     Todo,
     Agenda,
     Timer,
@@ -415,6 +426,9 @@ pub struct State {
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
+    pub note_status: NoteStatus,
+    pub note_undo: Vec<TextBox>,
+    pub note_limit: bool,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
@@ -502,6 +516,9 @@ impl State {
             day: Date::of(now),
             month: false,
             drafts: Default::default(),
+            note_status: NoteStatus::Ready,
+            note_undo: Vec::new(),
+            note_limit: false,
             field: None,
             results: vec![],
             clips: vec![],

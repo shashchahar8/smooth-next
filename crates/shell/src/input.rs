@@ -164,7 +164,7 @@ impl App {
             }
             Grab::Text(f, slot) => {
                 let (f, slot) = (*f, *slot);
-                self.place_caret(n, slot, f, x, true);
+                self.place_caret(n, slot, f, (x, y), true);
             }
             Grab::App(..) => self.drag_app(n, x),
             Grab::Island(i) => {
@@ -376,7 +376,7 @@ impl App {
             }
             (Act::Field(f), Button::Left) => {
                 self.set_field(Some(*f));
-                self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
+                self.place_caret(n, slot, *f, (x, y), win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
             }
             _ => {
@@ -637,6 +637,7 @@ impl App {
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
             What::Start => Some(Field::Search),
+            What::Scratchpad if self.st.note_status != NoteStatus::Locked => Some(Field::Scratchpad),
             What::Clips => Some(Field::Clips),
             _ => None,
         }
@@ -652,22 +653,33 @@ impl App {
         }
         self.dirty |= topic::EDIT;
     }
-    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, x: f32, select: bool) {
-        let Some((left, size)) = self.screens[n].surface(slot).and_then(|s| s.page.edit(f).map(|(r, q)| (r.x + s.rect.x, q))) else { return };
+    fn place_caret(&mut self, n: usize, slot: Slot, f: Field, (x, y): (f32, f32), select: bool) {
+        let Some(s) = self.screens[n].surface(slot) else { return };
+        let Some((r, size)) = s.page.edit(f) else { return };
+        let (left, top) = (r.x + s.rect.x, r.y + s.rect.y);
         let sh = self.gfx.shared.clone();
         let Some(t) = self.st.drafts.get_mut(&f) else { return };
         let shown = if f == Field::WifiPassword { "•".repeat(t.len()) } else { t.text.clone() };
-        t.place(sh.char_at(&shown, size, 400, x - left), select);
+        let at = if f == Field::Scratchpad { sh.note_at(&shown, size, r.w, x - left, y - top) } else { sh.char_at(&shown, size, 400, x - left) };
+        t.place(at, select);
         self.dirty |= topic::EDIT;
     }
     /// Typing into a field; `true` when it changed the text.
     fn edit_key(&mut self, f: Field, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
         let host = self.link_host();
         let t = self.st.drafts.entry(f).or_default();
-        let before = t.text.clone();
+        let before = t.clone();
         match k {
             VK_LEFT => t.go(if ctrl { Move::WordLeft } else { Move::Left }, shift),
             VK_RIGHT => t.go(if ctrl { Move::WordRight } else { Move::Right }, shift),
+            VK_HOME | VK_END if f == Field::Scratchpad && !ctrl => {
+                let at = if k == VK_HOME {
+                    t.before(t.caret).rfind('\n').map_or(0, |p| t.text[..p].chars().count() + 1)
+                } else {
+                    t.caret + t.text.chars().skip(t.caret).take_while(|&c| c != '\n').count()
+                };
+                t.place(at, shift);
+            }
             VK_HOME => t.go(Move::Start, shift),
             VK_END => t.go(Move::End, shift),
             VK_BACK => t.delete(if ctrl { Move::WordLeft } else { Move::Left }),
@@ -685,13 +697,45 @@ impl App {
             }
             VK_V if ctrl => {
                 if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
-                    t.insert(&s);
+                    if f == Field::Scratchpad {
+                        self.st.note_limit = !t.insert_lines(&s);
+                    } else {
+                        t.insert(&s);
+                    }
+                }
+            }
+            VK_UP | VK_DOWN if f == Field::Scratchpad => {
+                if let Some((r, size)) = self.screens.iter().filter_map(|s| s.surface(Slot::Sheet)).find_map(|s| s.page.edit(f)) {
+                    let at = self.gfx.shared.note_vertical(&t.text, size, r.w, t.caret, k == VK_DOWN);
+                    t.place(at, shift);
+                }
+            }
+            VK_RETURN if f == Field::Scratchpad => self.st.note_limit = !t.insert_lines("\n"),
+            VK_Z if ctrl && f == Field::Scratchpad => {
+                if let Some(old) = self.st.note_undo.pop() {
+                    *t = old;
                 }
             }
             _ => return false,
         }
         self.dirty |= topic::EDIT;
-        self.st.drafts[&f].text != before
+        let changed = t.text != before.text;
+        if changed && f == Field::Scratchpad {
+            self.st.note_limit = false;
+            if k != VK_Z {
+                self.remember_note(before);
+            }
+        }
+        changed
+    }
+
+    fn remember_note(&mut self, before: TextBox) {
+        let undo = &mut self.st.note_undo;
+        if undo.len() == 32 {
+            undo.remove(0);
+        }
+        undo.push(before);
+        self.st.note_limit = false;
     }
     pub fn typed(&mut self, c: char) {
         if c.is_control() || win::held(VK_CONTROL) && !win::held(VK_MENU) {
@@ -705,7 +749,19 @@ impl App {
         }
         let Some(f) = self.st.field else { return };
         self.show_focus(None);
-        self.st.drafts.entry(f).or_default().insert(c.encode_utf8(&mut [0; 4]));
+        let t = self.st.drafts.entry(f).or_default();
+        let text = c.encode_utf8(&mut [0; 4]);
+        if f == Field::Scratchpad {
+            let before = t.clone();
+            if !t.insert_lines(text) {
+                self.st.note_limit = true;
+                self.dirty |= topic::EDIT;
+                return;
+            }
+            self.remember_note(before);
+        } else {
+            t.insert(text);
+        }
         self.dirty |= topic::EDIT;
         self.edited(f);
     }
@@ -720,6 +776,11 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::Scratchpad if !matches!(self.st.note_status, NoteStatus::Locked | NoteStatus::Temporary) => {
+                self.st.note_status = NoteStatus::Pending;
+                self.unsaved.scratchpad = true;
+                self.after(Tick::Save, 500);
+            }
             _ => {}
         }
     }
@@ -763,6 +824,13 @@ impl App {
                 }
                 return;
             }
+            VK_S if ctrl && self.panel() == Some(&What::Scratchpad) => return self.save_note(),
+            VK_RETURN if self.focus.is_none() && self.st.field == Some(Field::Scratchpad) => {
+                if self.edit_key(Field::Scratchpad, k, ctrl, shift) {
+                    self.edited(Field::Scratchpad);
+                }
+                return;
+            }
             VK_RETURN if self.focus.is_none() => {
                 if searching {
                     let hit = self.st.results.get(self.st.selected).cloned();
@@ -786,7 +854,7 @@ impl App {
             if self.edit_key(f, k, ctrl, shift) {
                 self.edited(f);
             }
-            if !matches!(k, VK_UP | VK_DOWN) {
+            if f == Field::Scratchpad || !matches!(k, VK_UP | VK_DOWN) {
                 return;
             }
         }
@@ -1245,7 +1313,19 @@ impl App {
             }
             (Ask::Text(t), Act::Field(f)) => {
                 self.set_field(Some(*f));
-                self.st.drafts.insert(*f, TextBox::new(&t));
+                if *f == Field::Scratchpad {
+                    let mut replacement = TextBox::default();
+                    if !replacement.insert_lines(&t) {
+                        self.st.note_limit = true;
+                        self.dirty |= topic::EDIT;
+                        return;
+                    }
+                    if let Some(old) = self.st.drafts.insert(*f, replacement) {
+                        self.remember_note(old);
+                    }
+                } else {
+                    self.st.drafts.insert(*f, TextBox::new(&t));
+                }
                 self.dirty |= topic::EDIT;
                 self.edited(*f);
             }

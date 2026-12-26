@@ -58,6 +58,25 @@ impl TextBox {
         let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
+    /// For the scratchpad only. Reject an oversized paste in full rather than silently truncating it.
+    pub fn insert_lines(&mut self, s: &str) -> bool {
+        let clean: String = s
+            .replace("\r\n", "\n")
+            .chars()
+            .map(|c| match c {
+                '\r' => '\n',
+                '\n' | '\t' => c,
+                c if c.is_control() => ' ',
+                c => c,
+            })
+            .collect();
+        let (a, b) = self.selection();
+        if self.len() - (b - a) + clean.chars().count() > 64 * 1024 {
+            return false;
+        }
+        self.replace(a, b, &clean);
+        true
+    }
     fn to(&self, m: Move) -> usize {
         let c: Vec<char> = self.text.chars().collect();
         let mut i = self.caret;
@@ -133,6 +152,22 @@ mod tests {
         t.delete(Move::Right);
         assert_eq!((t.text.as_str(), t.caret), ("ół", 0));
     }
+    #[test]
+    fn note_preserves_lines_unicode_and_selection() {
+        let mut t = TextBox::new("a😀b");
+        t.place(1, false);
+        t.place(2, true);
+        assert!(t.insert_lines("x\r\né\ry\n"));
+        assert_eq!(t.text, "ax\né\ny\nb");
+        assert_eq!(t.caret, 7);
+        let before = t.clone();
+        assert!(!t.insert_lines(&"x".repeat(65536)));
+        assert_eq!(t, before);
+        t.select_all();
+        assert!(t.insert_lines(&"z".repeat(3000)));
+        assert_eq!(t.len(), 3000);
+    }
+
     #[test]
     fn selections() {
         let mut t = TextBox::new("one two three");

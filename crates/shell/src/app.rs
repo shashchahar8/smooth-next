@@ -109,6 +109,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub scratchpad: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -241,6 +242,17 @@ impl App {
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
+        if run.trial || run.hands_off {
+            st.note_status = NoteStatus::Temporary;
+        } else {
+            let path = file("scratchpad.dpapi");
+            if let Some(text) = os::creds::load_secret(&path) {
+                st.drafts.insert(Field::Scratchpad, TextBox::new(&text));
+            } else if !matches!(path.try_exists(), Ok(false)) {
+                // Do not overwrite a note that cannot be decrypted.
+                st.note_status = NoteStatus::Locked;
+            }
+        }
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
@@ -1556,6 +1568,7 @@ impl App {
                     jobs::recent(&self.link);
                 }
             }
+            What::Scratchpad if self.st.note_status != NoteStatus::Locked => self.set_field(Some(Field::Scratchpad)),
             What::Clips => self.open_clips(),
             What::Home => {
                 self.st.day = self.st.today();
@@ -1609,6 +1622,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Scratchpad {
+            self.save_note();
+        }
         self.commit_field();
         self.set_field(None);
         self.forget_password();
@@ -2018,8 +2034,22 @@ impl App {
         self.dirty = topic::ALL;
     }
 
+    pub fn save_note(&mut self) {
+        if self.unsaved.scratchpad {
+            let saved = os::creds::save_secret(&file("scratchpad.dpapi"), "Smooth Quick note", self.st.draft(Field::Scratchpad)).is_ok();
+            self.unsaved.scratchpad = !saved;
+            self.st.note_status = if saved { NoteStatus::Ready } else { NoteStatus::Failed };
+            self.dirty |= topic::EDIT;
+            if !saved {
+                self.later(Tick::Save, 30_000);
+            }
+        }
+    }
+
     pub fn save(&mut self) {
-        let u = std::mem::take(&mut self.unsaved);
+        self.save_note();
+        let mut u = std::mem::take(&mut self.unsaved);
+        self.unsaved.scratchpad = std::mem::take(&mut u.scratchpad);
         let st = &self.st;
         let mut ok = true;
         if u.config {
@@ -2039,6 +2069,7 @@ impl App {
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
+            u.scratchpad = self.unsaved.scratchpad;
             self.unsaved = u;
             self.later(Tick::Save, 30_000);
         }

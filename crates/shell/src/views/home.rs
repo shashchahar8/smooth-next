@@ -64,9 +64,11 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    let note = head.cut_right(36.0).center(34.0, 34.0);
+    ui.icon_button(note, g::EDIT, tr("Quick note"), Act::Open(What::Scratchpad));
     if h.google_keep {
         let keep = head.cut_right(36.0).center(34.0, 34.0);
-        ui.icon_button(keep, g::EDIT, tr("Open Google Keep in your browser"), Act::Url(smooth_core::google::KEEP_URL.into()));
+        ui.icon_button(keep, g::GLOBE, tr("Open Google Keep in your browser"), Act::Url(smooth_core::google::KEEP_URL.into()));
     }
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);

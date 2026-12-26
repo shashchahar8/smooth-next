@@ -146,32 +146,81 @@ fn moment(v: &Value) -> Option<i64> {
     Some(t)
 }
 
-/// What Claude Code passes to a status line command on stdin.
+/// What Claude Code passes to a status line command on stdin (supports session, weekly, and per-model limits).
 pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let v: Value = serde_json::from_str(json).ok()?;
-    let limits = v.get("rate_limits")?;
-    let win = |k: &str, length: i64| {
+    let limits = v.get("rate_limits").or_else(|| v.get("rateLimits"))?;
+    let win = |k: &str, label: &str, length: i64| {
         let w = limits.get(k)?;
-        Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length })
+        let used = num(w, &["used_percentage", "usedPercent", "used_percent"])? as f32;
+        let resets_at = w.get("resets_at").or_else(|| w.get("resetsAt")).and_then(moment).unwrap_or(0);
+        Some(Window { label: label.to_string(), used, resets_at, length })
     };
-    let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
+    let mut windows: Vec<Window> =
+        [win("five_hour", "", 5 * 3600), win("seven_day", "", 7 * DAY), win("seven_day_sonnet", "Sonnet", 7 * DAY), win("seven_day_opus", "Opus", 7 * DAY)].into_iter().flatten().collect();
+    // Handle nested `models` map or array if present in newer Claude Code payloads.
+    if let Some(arr) = limits.get("windows").and_then(Value::as_array) {
+        for w in arr {
+            let Some(used) = num(w, &["used_percentage", "usedPercent", "used_percent"]) else { continue };
+            let label = w.get("label").and_then(Value::as_str).unwrap_or_default().to_string();
+            let resets_at = w.get("resets_at").or_else(|| w.get("resetsAt")).and_then(moment).unwrap_or(0);
+            let len = length(num(w, &["window_minutes", "windowDurationMins"]));
+            windows.push(Window { label, used: used as f32, resets_at, length: len });
+        }
+    }
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
 /// The last limits recorded in a Codex session file (one JSON object per line).
+/// Supports numeric Unix epochs, ISO 8601 `resets_at` timestamps, and `resets_in_seconds`.
 pub fn codex(jsonl: &str, seen: i64) -> Option<Plan> {
-    jsonl.lines().rev().filter(|l| l.contains("rate_limits")).find_map(|l| {
+    jsonl.lines().rev().filter(|l| l.contains("rate_limits") || l.contains("rateLimits")).find_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
-        let limits = v.pointer("/payload/rate_limits").or_else(|| v.get("rate_limits"))?;
+        let limits = v.pointer("/payload/rate_limits").or_else(|| v.pointer("/payload/rateLimits")).or_else(|| v.get("rate_limits")).or_else(|| v.get("rateLimits"))?;
         let mut windows = vec![];
         for k in ["primary", "secondary"] {
             let Some(w) = limits.get(k).filter(|w| w.is_object()) else { continue };
-            let long = num(w, &["window_minutes"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
-            let resets_at = num(w, &["resets_at", "resetsAt", "reset_at"]).map(secs).or_else(|| num(w, &["resets_in_seconds"]).map(|t| seen + secs(t)))?;
-            windows.push(Window { label: String::new(), used: num(w, &["used_percent", "usedPercent"])? as f32, resets_at, length: long });
+            let long = num(w, &["window_minutes", "windowMinutes", "windowDurationMins"]).map(|m| length(Some(m))).unwrap_or(if k == "primary" { 5 * 3600 } else { 7 * DAY });
+            let resets_at = w
+                .get("resets_at")
+                .or_else(|| w.get("resetsAt"))
+                .or_else(|| w.get("reset_at"))
+                .and_then(moment)
+                .or_else(|| num(w, &["resets_in_seconds", "resetsInSeconds"]).map(|t| seen + secs(t)))?;
+            let used = num(w, &["used_percent", "usedPercent", "used_percentage"])? as f32;
+            windows.push(Window { label: String::new(), used: used.clamp(0.0, 100.0), resets_at, length: long });
         }
-        (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare: 0 })
+        let spare = limits.pointer("/credits/balance").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32;
+        (!windows.is_empty()).then(|| Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), windows, seen, spare })
     })
+}
+
+/// Optional local JSON status payload for Google Gemini / Antigravity usage reporting.
+/// Reads structured quota percentages from user-configured local files or HTTPS endpoints.
+pub fn gemini(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let quotas = v.get("quotas").or_else(|| v.get("windows"))?.as_array()?;
+    let windows: Vec<Window> = quotas
+        .iter()
+        .filter_map(|w| {
+            let used = if let Some(u) = num(w, &["used_percent", "usedPercent", "used"]) {
+                let of = num(w, &["limit", "of"]).filter(|o| *o > 0.0).unwrap_or(100.0);
+                (u / of * 100.0).clamp(0.0, 100.0) as f32
+            } else {
+                let rem = num(w, &["remaining_percent", "remainingPercent"])?;
+                (100.0 - rem).clamp(0.0, 100.0) as f32
+            };
+            Some(Window {
+                label: w.get("label").or_else(|| w.get("model")).and_then(Value::as_str).unwrap_or_default().into(),
+                used,
+                resets_at: w.get("resets_at").or_else(|| w.get("resetsAt")).and_then(moment).unwrap_or(0),
+                length: length(num(w, &["minutes", "window_minutes"])),
+            })
+        })
+        .collect();
+    let maker = v.get("provider").and_then(Value::as_str).unwrap_or("Gemini");
+    let name = v.get("name").and_then(Value::as_str).unwrap_or(maker);
+    (!windows.is_empty()).then(|| Plan { id: maker.to_ascii_lowercase(), name: name.into(), maker: maker.into(), windows, seen, spare: 0 })
 }
 
 /// One of the files in which T3 Code keeps what it knows about a provider.
@@ -323,5 +372,15 @@ mod tests {
     #[test]
     fn says_it_once() {
         assert_eq!([turn(89.0, 91.0), turn(91.0, 95.0), turn(95.0, 89.0), turn(95.0, 0.0), turn(0.0, 10.0)], [Some(Turn::NearlyOut), None, None, Some(Turn::Fresh), None]);
+    }
+    #[test]
+    fn reads_claude_per_model_and_codex_iso_and_gemini() {
+        let cl = claude(r#"{"rate_limits":{"five_hour":{"used_percentage":20,"resets_at":"2026-12-26T10:00:00Z"},"seven_day_sonnet":{"used_percentage":45,"resets_at":2000}}}"#, 10).unwrap();
+        assert_eq!(cl.windows.len(), 2);
+        assert_eq!(cl.windows[1].label, "Sonnet");
+        let cx = codex(r#"{"payload":{"rateLimits":{"primary":{"usedPercent":55,"windowMinutes":300,"resetsAt":"2026-12-26T12:00:00Z"},"credits":{"balance":12}}}}"#, 10).unwrap();
+        assert_eq!((cx.windows[0].used, cx.spare), (55.0, 12));
+        let gm = gemini(r#"{"provider":"Gemini","quotas":[{"model":"pro","remaining_percent":65,"minutes":60}]}"#, 10).unwrap();
+        assert_eq!((gm.id.as_str(), gm.windows[0].label.as_str(), gm.windows[0].used), ("gemini", "pro", 35.0));
     }
 }

@@ -105,11 +105,25 @@ pub enum Island {
     ScreenTime,
     Wallpaper,
     Tray,
+    Workspaces,
 }
 
 impl Island {
-    pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Tray];
+    pub const ALL: &'static [Island] = &[
+        Island::Status,
+        Island::Pill,
+        Island::Apps,
+        Island::Memory,
+        Island::Cpu,
+        Island::Disk,
+        Island::Network,
+        Island::Ai,
+        Island::Github,
+        Island::ScreenTime,
+        Island::Wallpaper,
+        Island::Tray,
+        Island::Workspaces,
+    ];
     /// The pill and the apps are the bar itself; the rest can be switched off.
     pub fn fixed(self) -> bool {
         matches!(self, Island::Pill | Island::Apps | Island::Status)
@@ -129,6 +143,12 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub switcher: crate::switcher::SwitcherConfig,
+    pub gestures: crate::gestures::GestureConfig,
+    pub workspaces: crate::workspaces::WorkspacesConfig,
+    pub google: crate::google::GoogleConfig,
+    pub hermes: crate::hermes::HermesConfig,
+    pub dictation: crate::dictation::DictationConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -268,6 +288,10 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Automatically remove unpinned clipboard entries older than this many days (0 = never).
+    pub clipboard_retention_days: u32,
+    /// Skip saving text that looks like API keys or private keys into clipboard history.
+    pub skip_sensitive_clipboard: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -370,7 +394,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, clipboard_retention_days: 0, skip_sensitive_clipboard: true }
     }
 }
 
@@ -419,6 +443,12 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            switcher: section(&t, "switcher"),
+            gestures: section(&t, "gestures"),
+            workspaces: section(&t, "workspaces"),
+            google: section(&t, "google"),
+            hermes: section(&t, "hermes"),
+            dictation: section(&t, "dictation"),
         };
         c.repair();
         c
@@ -438,6 +468,12 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        self.switcher.delay_ms = self.switcher.delay_ms.clamp(0, 500);
+        self.gestures = self.gestures.clone().clamped();
+        self.google.sync_minutes = self.google.sync_minutes.clamp(5, 120);
+        self.google.reminder_minutes = self.google.reminder_minutes.clamp(0, 120);
+        self.hermes.poll_seconds = self.hermes.poll_seconds.clamp(5, 300);
+        self.dictation.max_seconds = self.dictation.max_seconds.clamp(5, 300);
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };

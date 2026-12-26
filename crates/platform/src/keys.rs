@@ -182,7 +182,7 @@ impl Machine {
         }
         if v == VK_TAB && self.alt && !self.win && on.alt_tab {
             self.alt_kept = true;
-            return Verdict { swallow: true, mask: false, key: down.then_some(Key::Switch(self.shift)) };
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(Key::Switch(self.shift)) };
         }
         if on.switching && self.alt {
             self.alt_kept = true;
@@ -242,7 +242,7 @@ pub fn busy() -> bool {
 
 unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        if code == HC_ACTION as i32 {
+        if code == HC_ACTION as i32 && l.0 != 0 {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
@@ -296,7 +296,7 @@ pub fn start(post: Post<Key>) {
         THREAD.store(GetCurrentThreadId(), Relaxed);
         let _ = tx.send(());
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut m, None, 0, 0).0 > 0 {}
         if let Ok(h) = h {
             let _ = UnhookWindowsHookEx(h);
         }
@@ -374,8 +374,9 @@ mod tests {
     #[test]
     fn alt_tab() {
         let mut m = Machine::default();
-        let v = run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
+        let v = run(&mut m, &ALL, &[(ALT, true), (TAB, true), (TAB, true)]);
         assert_eq!(v[1].key, Some(Key::Switch(false)));
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: None }, "holding Tab must not spam switch steps");
         let on = On { switching: true, ..ALL };
         let v = run(&mut m, &on, &[(TAB, false), (0x31, true), (ALT, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::SwitchKey(0x31)) });

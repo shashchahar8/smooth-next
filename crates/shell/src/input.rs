@@ -999,12 +999,24 @@ impl App {
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let entries: Vec<smooth_core::switcher::WinEntry> = self
+                        .st
+                        .wins
+                        .iter()
+                        .map(|w| {
+                            let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+                            smooth_core::switcher::WinEntry { hwnd: w.hwnd, app_name: self.st.app_name(&app_id), app_id, title: w.title.clone(), monitor: w.monitor, minimized: w.minimized }
+                        })
+                        .collect();
+                    let mon = self.st.cfg.switcher.current_monitor_only.then(|| self.here());
+                    let filtered: Vec<smooth_core::switcher::WinEntry> = entries.into_iter().filter(|e| mon.is_none_or(|m| e.monitor == m)).collect();
+                    self.switch_all = if self.st.cfg.switcher.group_by_app { smooth_core::switcher::order_grouped(&filtered) } else { filtered.iter().map(|e| e.hwnd).collect() };
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
-                    // A quick press switches at once, without showing anything.
-                    self.after(Tick::Switcher, 90);
+                    // A quick press switches at once, without flashing the overlay.
+                    let delay = self.st.cfg.switcher.delay_ms.clamp(0, 500) as u64;
+                    self.after(Tick::Switcher, delay);
                 }
                 self.choose(if back { -1 } else { 1 });
             }

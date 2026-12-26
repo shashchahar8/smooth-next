@@ -112,6 +112,18 @@ impl Animated {
         *self = Self { spring, from: x, velocity: v, target, start: now, instant: (x - target).abs() < 1e-4 && v.abs() < 1e-3 };
         v
     }
+    /// Head for `target` preserving current position while injecting an external release velocity
+    /// (for example, from a Precision Touchpad swipe or scroll fling).
+    pub fn go_with_velocity(&mut self, now: Instant, target: f32, velocity: f32, spring: Option<Spring>) -> f32 {
+        let Some(spring) = spring else {
+            self.set(target);
+            return 0.0;
+        };
+        let (x, _) = self.at(now);
+        let v = if velocity.is_finite() { velocity.clamp(-20_000.0, 20_000.0) } else { 0.0 };
+        *self = Self { spring, from: x, velocity: v, target, start: now, instant: (x - target).abs() < 1e-4 && v.abs() < 1e-3 };
+        v
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -129,6 +141,65 @@ pub enum Speed {
     Snappy,
 }
 
+/// Adaptive animation quality tier based on power state, display refresh rate, and accessibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Quality {
+    #[default]
+    Full,
+    /// Battery saver or low-power mode: disables overshoot flourishes and parallax while keeping springs smooth.
+    Balanced,
+    /// Windows "Animation effects" disabled: instant transitions with minimal short fades.
+    Reduced,
+}
+
+impl Quality {
+    pub fn choose(reduced_motion: bool, battery_saver: bool, refresh_hz: u32) -> Self {
+        if reduced_motion {
+            Self::Reduced
+        } else if battery_saver || refresh_hz < 50 {
+            Self::Balanced
+        } else {
+            Self::Full
+        }
+    }
+}
+
+/// Nominal display frame budget in milliseconds (clamped for 24–360 Hz displays).
+pub fn frame_budget_ms(refresh_hz: u32) -> f32 {
+    let hz = refresh_hz.clamp(24, 360) as f32;
+    1000.0 / hz
+}
+
+/// Asymptotic rubber-band resistance for overscrolling past a swipe or carousel boundary.
+/// Matches tactile physical feel without hard clamping.
+pub fn rubber_band(offset: f32, dimension: f32, coeff: f32) -> f32 {
+    if dimension <= 0.0 || coeff <= 0.0 || !offset.is_finite() {
+        return 0.0;
+    }
+    let sign = offset.signum();
+    let d = offset.abs();
+    let c = coeff.clamp(0.05, 1.0);
+    sign * (1.0 - 1.0 / ((d * c / dimension) + 1.0)) * dimension
+}
+
+/// Projects a resting position after exponential deceleration (e.g. `deceleration_rate = 0.998` per ms).
+pub fn snap_projection(pos: f32, velocity_per_sec: f32, deceleration_rate: f32) -> f32 {
+    if !pos.is_finite() || !velocity_per_sec.is_finite() {
+        return pos;
+    }
+    let rate = deceleration_rate.clamp(0.8, 0.9995);
+    let travel = (velocity_per_sec / 1000.0) * rate / (1.0 - rate);
+    pos + travel
+}
+
+/// Subtle bounded parallax offset in logical pixels; zero under Calm style or reduced motion.
+pub fn parallax_offset(normalized: f32, max_px: f32, motion: Motion) -> f32 {
+    if motion.reduced || motion.style == Style::Calm || !normalized.is_finite() || !max_px.is_finite() {
+        return 0.0;
+    }
+    normalized.clamp(-1.0, 1.0) * max_px.abs().min(24.0)
+}
+
 /// Every duration and spring in the shell comes from here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Motion {
@@ -139,6 +210,14 @@ pub struct Motion {
 }
 
 impl Motion {
+    /// Returns a motion profile adjusted for battery saver without mutating user style preferences.
+    pub fn with_quality(self, q: Quality) -> Self {
+        match q {
+            Quality::Full => self,
+            Quality::Balanced => Self { style: Style::Calm, ..self },
+            Quality::Reduced => Self { reduced: true, ..self },
+        }
+    }
     fn k(&self) -> f32 {
         match self.speed {
             Speed::Relaxed => 0.72,
@@ -171,6 +250,27 @@ impl Motion {
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
         self.spring(22.0, 0.82)
+    }
+    /// Alt+Tab switcher entering with immediate response and subtle settling.
+    pub fn switcher_in(&self) -> Option<Spring> {
+        self.spring(24.0, 0.86)
+    }
+    /// Alt+Tab switcher dismissing crisply with zero overshoot.
+    pub fn switcher_out(&self) -> Option<Spring> {
+        self.spring(28.0, 1.0)
+    }
+    /// Selection highlight gliding between window previews during rapid Tab or gesture navigation.
+    pub fn switcher_select(&self) -> Option<Spring> {
+        self.spring(27.0, 0.84)
+    }
+    /// Horizontal transition between virtual desktops / workspaces.
+    pub fn workspace_slide(&self) -> Option<Spring> {
+        self.spring(18.0, 0.88)
+    }
+    /// Settle spring tuned slightly faster when releasing a fast swipe gesture.
+    pub fn gesture_settle(&self, speed_normalized: f32) -> Option<Spring> {
+        let boost = 1.0 + speed_normalized.abs().clamp(0.0, 1.5) * 0.25;
+        self.spring(20.0 * boost, 0.88)
     }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)
@@ -265,9 +365,51 @@ mod tests {
     }
 
     #[test]
+    fn velocity_handoff_preserves_position_and_uses_release_velocity() {
+        let t0 = Instant::now();
+        let mut a = Animated::new(10.0);
+        a.go_with_velocity(t0, 100.0, 650.0, Motion::default().gesture_settle(1.0));
+        let (x, v) = a.at(t0);
+        assert!((x - 10.0).abs() < 1e-3);
+        assert!((v - 650.0).abs() < 1e-2);
+        assert!((a.value(t0 + Duration::from_secs(2)) - 100.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn rubber_band_is_monotonic_and_bounded() {
+        let dim = 200.0;
+        let r1 = rubber_band(50.0, dim, 0.55);
+        let r2 = rubber_band(500.0, dim, 0.55);
+        assert!(r1 > 0.0 && r2 > r1 && r2 < dim);
+        assert_eq!(rubber_band(-50.0, dim, 0.55), -r1);
+        assert_eq!(rubber_band(10.0, 0.0, 0.55), 0.0);
+    }
+
+    #[test]
+    fn snap_projection_follows_momentum() {
+        assert!(snap_projection(0.0, 1000.0, 0.998) > 0.0);
+        assert!(snap_projection(0.0, -1000.0, 0.998) < 0.0);
+        assert!((snap_projection(42.0, 0.0, 0.998) - 42.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn adaptive_quality_and_refresh_budgets() {
+        assert_eq!(Quality::choose(true, false, 120), Quality::Reduced);
+        assert_eq!(Quality::choose(false, true, 120), Quality::Balanced);
+        assert_eq!(Quality::choose(false, false, 120), Quality::Full);
+        assert!((frame_budget_ms(120) - 8.3333).abs() < 0.01);
+        assert!((frame_budget_ms(60) - 16.6667).abs() < 0.01);
+        let m = Motion::default().with_quality(Quality::Balanced);
+        assert_eq!(m.style, Style::Calm);
+        assert_eq!(parallax_offset(1.0, 10.0, m), 0.0);
+        assert_eq!(parallax_offset(0.5, 8.0, Motion::default()), 4.0);
+    }
+
+    #[test]
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
         assert!(m.panel().is_none() && m.content_in().is_zero());
+        assert!(m.switcher_in().is_none() && m.switcher_out().is_none() && m.workspace_slide().is_none());
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
@@ -286,6 +428,9 @@ mod tests {
         let m = Motion { style: Style::Calm, ..Default::default() };
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
+        assert_eq!(m.switcher_in().unwrap().overshoot(), 0.0);
+        assert_eq!(m.switcher_out().unwrap().overshoot(), 0.0);
+        assert_eq!(m.workspace_slide().unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
     }
 }

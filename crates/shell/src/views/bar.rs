@@ -135,6 +135,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
+        Island::Workspaces => Some((tr("Workspaces").into(), Act::TaskView)),
         Island::Status | Island::Apps | Island::Tray => None,
     }
 }
@@ -433,6 +434,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
             f.gap(5.0);
             return;
+        }
+        Island::Workspaces => {
+            f.icon(g::WINDOW, 14.0, c.accent);
+            f.gap(6.0);
+            let label = st.cfg.workspaces.workspaces.first().map(|w| w.name.as_str()).unwrap_or(tr("Workspaces"));
+            f.text(label, 12.5, 600, c.text);
         }
         _ => {}
     }

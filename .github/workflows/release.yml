@@ -7,26 +7,81 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  verify:
     runs-on: windows-latest
     defaults:
       run:
         shell: bash
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - name: The tag, the program and the changelog agree
         run: |
-          v="${TAG#v}"
+          v="${GITHUB_REF_NAME#v}"
           grep -qx "version = \"$v\"" Cargo.toml
           awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
           grep -q '[^[:space:]]' notes.md
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p smooth-shell
-      - name: It says what it should
-        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${TAG#v}"
-      # Running copies look for a file of this name, and compare it with the sum GitHub keeps.
-      - run: gh release create "$TAG" target/release/smooth.exe --verify-tag --title "Smooth ${TAG#v}" --notes-file notes.md
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            pe_machine: "0x8664"
+            asset: smooth.exe
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            runner: windows-11-arm
+            pe_machine: "0xAA64"
+            asset: smooth-arm64.exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked -p smooth-shell --target ${{ matrix.target }}
+      - name: Verify PE architecture and version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          $src = "target\${{ matrix.target }}\release\smooth.exe"
+          $dst = "target\${{ matrix.target }}\release\${{ matrix.asset }}"
+          if ($src -ne $dst) { Copy-Item $src $dst -Force }
+          $bytes = [System.IO.File]::ReadAllBytes($dst)
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          $expected = [Convert]::ToUInt16("${{ matrix.pe_machine }}", 16)
+          if ($machine -ne $expected) {
+            throw "PE machine mismatch: got 0x$($machine.ToString('X4')), expected ${{ matrix.pe_machine }}"
+          }
+          $ver = (& $dst --version).Trim()
+          if ($ver -ne "Smooth $tag") { throw "Version mismatch: $ver != Smooth $tag" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/${{ matrix.asset }}
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate notes and checksums
+        shell: bash
+        run: |
+          v="${TAG#v}"
+          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
+          cp LICENSE dist/LICENSE
+          (cd dist && sha256sum smooth.exe smooth-arm64.exe LICENSE > SHA256SUMS.txt)
+      - run: gh release create "$TAG" dist/smooth.exe dist/smooth-arm64.exe dist/LICENSE dist/SHA256SUMS.txt --verify-tag --title "Smooth ${TAG#v}" --notes-file notes.md

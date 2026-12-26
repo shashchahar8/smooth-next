@@ -97,6 +97,30 @@ pub fn shortcut(query: &str) -> Option<(&'static str, String)> {
     Some((name, format!("{base}{}", encode(rest))))
 }
 
+/// Local command prefixes for universal search (`ws`, `cal`, `clip`, `ai`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandPrefix {
+    Workspace(String),
+    Calendar(String),
+    Clipboard(String),
+    Ai(String),
+}
+
+pub fn command_prefix(query: &str) -> Option<CommandPrefix> {
+    let (key, rest) = query.trim().split_once(' ')?;
+    let rest = rest.trim().to_string();
+    if rest.is_empty() {
+        return None;
+    }
+    match key.to_ascii_lowercase().as_str() {
+        "ws" | "space" | "desktop" => Some(CommandPrefix::Workspace(rest)),
+        "cal" | "event" | "meet" => Some(CommandPrefix::Calendar(rest)),
+        "clip" | "cb" | "stash" => Some(CommandPrefix::Clipboard(rest)),
+        "ai" | "agent" | "cael" => Some(CommandPrefix::Ai(rest)),
+        _ => None,
+    }
+}
+
 pub fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
@@ -142,5 +166,10 @@ mod tests {
         assert_eq!(as_url("hello world.com"), None);
         assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");
         assert_eq!(encode("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87");
+        assert_eq!(command_prefix("ws eng"), Some(CommandPrefix::Workspace("eng".into())));
+        assert_eq!(command_prefix("cal review"), Some(CommandPrefix::Calendar("review".into())));
+        assert_eq!(command_prefix("clip token"), Some(CommandPrefix::Clipboard("token".into())));
+        assert_eq!(command_prefix("ai status"), Some(CommandPrefix::Ai("status".into())));
+        assert_eq!(command_prefix("ws   "), None);
     }
 }

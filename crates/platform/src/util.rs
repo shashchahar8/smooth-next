@@ -50,14 +50,17 @@ pub fn now() -> i64 {
 const EPOCH: i64 = 11_644_473_600;
 /// Seconds of local time for a moment in UTC, daylight saving included.
 pub fn to_local(utc: i64) -> i64 {
+    let Some(t) = utc.checked_add(EPOCH).and_then(|s| s.checked_mul(10_000_000)).filter(|&x| x >= 0) else {
+        return utc;
+    };
     unsafe {
-        let t = ((utc + EPOCH) * 10_000_000) as u64;
+        let t = t as u64;
         let ft = FILETIME { dwLowDateTime: t as u32, dwHighDateTime: (t >> 32) as u32 };
         let (mut s, mut l, mut out) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
         if FileTimeToSystemTime(&ft, &mut s).is_err() || SystemTimeToTzSpecificLocalTime(None, &s, &mut l).is_err() || SystemTimeToFileTime(&l, &mut out).is_err() {
             return utc;
         }
-        ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
+        (((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) / 10_000_000) as i64 - EPOCH
     }
 }
 pub fn local_now() -> i64 {
@@ -100,9 +103,34 @@ pub fn reg_text(root: HKEY, path: &str, name: &str) -> Option<String> {
     let b = reg_bytes(root, path, name)?;
     Some(text(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()))
 }
+/// Windows build number (e.g. 26100 for 24H2, 26200 for 25H2, 26300 for 26H2).
+pub fn os_build() -> Option<u32> {
+    reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok())
+}
 /// Live host backdrop blur requires Windows 11 (build 22000+).
 pub fn win11() -> bool {
-    reg_text(HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber").and_then(|s| s.parse::<u32>().ok()).is_some_and(|b| b >= 22000)
+    os_build().is_some_and(|b| b >= 22000)
+}
+/// Target CPU architecture compiled into this binary.
+pub fn arch_name() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else {
+        std::env::consts::ARCH
+    }
+}
+/// Current primary display refresh rate in Hz (falls back to 60 if unavailable).
+pub fn refresh_hz() -> u32 {
+    unsafe {
+        let mut dm = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+        if EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm).as_bool() && dm.dmDisplayFrequency >= 24 {
+            dm.dmDisplayFrequency
+        } else {
+            60
+        }
+    }
 }
 pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<()> {
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();

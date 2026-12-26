@@ -249,6 +249,53 @@ impl Stash {
         v.sort_by_key(|i| !i.pinned);
         v.iter().map(|i| i.id).collect()
     }
+
+    /// Removes unpinned items older than `max_age_secs` (returns deleted image filenames).
+    pub fn expire_older_than(&mut self, now: i64, max_age_secs: i64) -> Vec<String> {
+        if max_age_secs <= 0 {
+            return vec![];
+        }
+        let cutoff = now.saturating_sub(max_age_secs);
+        let (gone, keep): (Vec<_>, Vec<_>) = self.items.drain(..).partition(|i| !i.pinned && i.at < cutoff);
+        self.items = keep;
+        images(&gone)
+    }
+}
+
+/// Conservative local-only heuristic to avoid saving obvious secrets/private keys into clipboard history.
+pub fn looks_sensitive(text: &str) -> bool {
+    let t = text.trim();
+    if t.contains("-----BEGIN") && (t.contains("PRIVATE KEY-----") || t.contains("PGP PRIVATE KEY BLOCK-----")) {
+        return true;
+    }
+    const PREFIXES: &[(&str, usize)] = &[
+        ("sk-proj-", 20),
+        ("sk-ant-", 20),
+        ("sk_live_", 20),
+        ("rk_live_", 20),
+        ("sk-", 24),
+        ("ghp_", 20),
+        ("gho_", 20),
+        ("ghs_", 20),
+        ("ghr_", 20),
+        ("ghu_", 20),
+        ("github_pat_", 24),
+        ("glpat-", 20),
+        ("hf_", 20),
+        ("xoxb-", 20),
+        ("xoxp-", 20),
+        ("AIza", 30),
+        ("AKIA", 20),
+        ("ASIA", 20),
+        ("ya29.", 24),
+        ("eyJ", 40),
+    ];
+    for raw in t.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | ',' | '=' | ':' | '(' | ')')) {
+        if raw.len() >= 20 && PREFIXES.iter().any(|&(p, min_len)| raw.len() >= min_len && raw.starts_with(p)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn images(v: &[StashItem]) -> Vec<String> {
@@ -381,5 +428,21 @@ mod tests {
         let s: Stash = serde_json::from_str(r#"{"items":[{"id":7,"at":5,"pinned":true,"kind":{"Image":"x.png"}}],"next":7}"#).unwrap();
         assert_eq!((s.items[0].picture, s.items[0].pinned), (None, true));
         assert!(!serde_json::to_string(&s).unwrap().contains("picture"));
+    }
+    #[test]
+    fn expires_old_unpinned_items_and_flags_secrets() {
+        let mut s = Stash::default();
+        s.push(text("old"), 100, None);
+        s.push(text("pinned"), 100, None);
+        s.items[0].pinned = true;
+        s.push(text("fresh"), 990, None);
+        assert!(s.expire_older_than(1000, 500).is_empty());
+        assert_eq!(s.items.len(), 2);
+        assert!(looks_sensitive("sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"));
+        assert!(looks_sensitive("OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"));
+        assert!(looks_sensitive("AKIAIOSFODNN7EXAMPLE"));
+        assert!(looks_sensitive("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"));
+        assert!(looks_sensitive("-----BEGIN PGP PRIVATE KEY BLOCK-----\nabc\n-----END PGP PRIVATE KEY BLOCK-----"));
+        assert!(!looks_sensitive("hello world from smooth next"));
     }
 }

@@ -344,6 +344,10 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::TaskView => {
+                self.close(false);
+                util::thread("taskview", smooth_platform::desktops::open_task_view);
+            }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);

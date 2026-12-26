@@ -94,7 +94,19 @@ impl App {
         self.keep_as(k, None);
     }
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
-        let gone = self.st.stash.push(k, util::now(), p);
+        if self.st.cfg.feeds.skip_sensitive_clipboard {
+            if let StashKind::Text(ref t) = k {
+                if smooth_core::stash::looks_sensitive(t) {
+                    return;
+                }
+            }
+        }
+        let now = util::now();
+        let mut gone = self.st.stash.push(k, now, p);
+        let days = self.st.cfg.feeds.clipboard_retention_days;
+        if days > 0 {
+            gone.extend(self.st.stash.expire_older_than(now, days as i64 * 86_400));
+        }
         self.forget_pictures(gone);
     }
     /// The list has changed, and these pictures are no longer in it.

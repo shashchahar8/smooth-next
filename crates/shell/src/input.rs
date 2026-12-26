@@ -254,7 +254,7 @@ impl App {
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
-            if self.switch_cursor.is_none() {
+            if self.switch_cursor.is_none() && self.swipe.is_none() {
                 if let Some(i) = self.st.switch.iter().position(|x| x == w).filter(|i| *i != self.st.selected) {
                     self.st.selected = i;
                     self.dirty |= topic::VIEW;
@@ -997,23 +997,9 @@ impl App {
                 self.volume_shown();
             }
             Key::Switch(back) => {
+                self.cancel_swipe();
                 if self.st.switch.is_empty() {
-                    self.windows();
-                    let entries: Vec<smooth_core::switcher::WinEntry> = self
-                        .st
-                        .wins
-                        .iter()
-                        .map(|w| {
-                            let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
-                            smooth_core::switcher::WinEntry { hwnd: w.hwnd, app_name: self.st.app_name(&app_id), app_id, title: w.title.clone(), monitor: w.monitor, minimized: w.minimized }
-                        })
-                        .collect();
-                    let mon = self.st.cfg.switcher.current_monitor_only.then(|| self.here());
-                    let filtered: Vec<smooth_core::switcher::WinEntry> = entries.into_iter().filter(|e| mon.is_none_or(|m| e.monitor == m)).collect();
-                    self.switch_all = if self.st.cfg.switcher.group_by_app { smooth_core::switcher::order_grouped(&filtered) } else { filtered.iter().map(|e| e.hwnd).collect() };
-                    self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
-                    self.st.drafts.remove(&Field::Filter);
+                    self.begin_switch();
                     // A quick press switches at once, without flashing the overlay.
                     let delay = self.st.cfg.switcher.delay_ms.clamp(0, 500) as u64;
                     self.after(Tick::Switcher, delay);
@@ -1030,6 +1016,97 @@ impl App {
             }
         }
     }
+    fn begin_switch(&mut self) {
+        self.windows();
+        let entries: Vec<smooth_core::switcher::WinEntry> = self
+            .st
+            .wins
+            .iter()
+            .map(|w| {
+                let app_id = self.st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+                smooth_core::switcher::WinEntry { hwnd: w.hwnd, app_name: self.st.app_name(&app_id), app_id, title: w.title.clone(), monitor: w.monitor, minimized: w.minimized }
+            })
+            .collect();
+        let mon = self.st.cfg.switcher.current_monitor_only.then(|| self.here());
+        let filtered: Vec<smooth_core::switcher::WinEntry> = entries.into_iter().filter(|e| mon.is_none_or(|m| e.monitor == m)).collect();
+        self.switch_all = if self.st.cfg.switcher.group_by_app { smooth_core::switcher::order_grouped(&filtered) } else { filtered.iter().map(|e| e.hwnd).collect() };
+        self.st.switch = self.switch_all.clone();
+        self.st.selected = 0;
+        self.st.drafts.remove(&Field::Filter);
+    }
+
+    pub fn touchpad(&mut self) {
+        let cfg = &self.st.cfg.gestures;
+        if cfg.enabled && !self.run.trial && !self.run.hands_off && !self.game {
+            smooth_platform::touchpad::start(cfg.clone(), self.link.post(crate::jobs::Msg::Gesture));
+        } else {
+            self.cancel_swipe();
+            smooth_platform::touchpad::stop();
+        }
+    }
+
+    pub fn cancel_swipe(&mut self) {
+        if self.swipe.take().is_some() {
+            self.cancel(Tick::SwipeTimeout);
+            self.st.switch.clear();
+            self.switch_all.clear();
+            if self.panel() == Some(&What::Switcher) {
+                self.close(false);
+            }
+        }
+    }
+
+    fn preview_swipe(&mut self, progress: f32) {
+        self.swipe = Some(progress);
+        self.st.selected = smooth_core::switcher::gesture_target(0, self.st.switch.len(), progress, 0.0);
+        self.dirty |= topic::VIEW;
+        self.later(Tick::SwipeTimeout, 1500);
+    }
+
+    pub fn gesture(&mut self, ev: smooth_core::gestures::GestureEvent) {
+        use smooth_core::gestures::GestureEvent::*;
+        use smooth_platform::{desktops, touchpad};
+        if !self.st.cfg.gestures.enabled || self.game || self.run.trial || self.run.hands_off || keys::SWITCHING.load(Relaxed) {
+            self.cancel_swipe();
+            return;
+        }
+        let three = || touchpad::windows_three_finger_mode() == Some(0);
+        let four = || touchpad::windows_four_finger_mode() == Some(0);
+        match ev {
+            SwitchAppStart { progress } if self.panel().is_none() && self.st.switch.is_empty() && three() => {
+                self.begin_switch();
+                if self.st.switch.len() < 2 {
+                    self.st.switch.clear();
+                    self.switch_all.clear();
+                    return;
+                }
+                self.preview_swipe(progress);
+                self.open(What::Switcher, Some(self.here()), None);
+            }
+            SwitchAppMove { progress, .. } if self.swipe.is_some() => self.preview_swipe(progress),
+            SwitchAppEnd { commit, velocity_x } => {
+                if let Some(progress) = self.swipe {
+                    let i = smooth_core::switcher::gesture_target(0, self.st.switch.len(), progress, velocity_x);
+                    let target = self.st.switch.get(i).copied();
+                    self.cancel_swipe();
+                    if let Some(h) = target.filter(|_| commit && i != 0) {
+                        wins::activate(h);
+                    }
+                }
+            }
+            SwitchAppCancel => self.cancel_swipe(),
+            ShowDesktop if self.panel().is_none() && three() && !keys::busy() => desktops::show_desktop(),
+            WorkspaceOverview if self.panel().is_none() && three() && four() && !keys::busy() => {
+                desktops::open_task_view();
+            }
+            DismissPanel if four() => self.close(false),
+            SwitchDesktopEnd { direction, .. } if self.panel().is_none() && four() && !keys::busy() => {
+                desktops::switch_adjacent(direction);
+            }
+            _ => {}
+        }
+    }
+
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();
         if n > 0 {

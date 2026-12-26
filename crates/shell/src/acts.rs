@@ -344,6 +344,9 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::GoogleConnect => self.google_sync(true),
+            Act::GoogleSync => self.google_sync(false),
+            Act::GoogleDisconnect => self.google_disconnect(),
             Act::TaskView => {
                 self.close(false);
                 util::thread("taskview", smooth_platform::desktops::open_task_view);
@@ -587,7 +590,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::GoogleClient => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -597,6 +600,11 @@ impl App {
         match f {
             Field::Name => self.set(|c| c.general.name = t),
             Field::Font => self.set(|c| c.look.font = t),
+            Field::GoogleClient if !self.st.google_busy && !self.st.cfg.google.enabled => {
+                self.set(|c| c.google.client_id = t);
+                self.st.google_error = false;
+                self.dirty |= topic::VIEW;
+            }
             Field::Github => {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();

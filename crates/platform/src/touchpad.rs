@@ -161,7 +161,7 @@ fn decode_report(caps: &mut DeviceCaps, report: &mut [u8]) -> (usize, Vec<TouchC
             let _ = HidP_GetUsageValue(HidP_Input, USAGE_PAGE_DIGITIZER, Some(lc), USAGE_CONTACT_ID, &mut cid, pp, report);
             let _ = HidP_GetUsageValue(HidP_Input, USAGE_PAGE_DESKTOP, Some(lc), USAGE_X, &mut rx, pp, report);
             let _ = HidP_GetUsageValue(HidP_Input, USAGE_PAGE_DESKTOP, Some(lc), USAGE_Y, &mut ry, pp, report);
-            if tip || cid > 0 {
+            if tip || cid > 0 || rx != 0 || ry != 0 {
                 let x = normalize(rx, xmin, xmax);
                 let y = normalize(ry, ymin, ymax);
                 contacts.push(TouchContact { id: (cid & 0xff) as u8, x, y, tip, confidence });
@@ -176,6 +176,11 @@ unsafe extern "system" fn raw_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
         STATE.with_borrow_mut(|slot| {
             if let Some(st) = slot.as_mut() {
                 st.devices.remove(&l.0);
+                st.assembler.reset();
+                let ev = st.recognizer.reset();
+                if ev != GestureEvent::None {
+                    (st.post)(ev);
+                }
             }
         });
         return LRESULT(0);
@@ -275,6 +280,13 @@ pub fn stop() {
     if t != 0 {
         unsafe {
             let _ = PostThreadMessageW(t, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        // Let the previous sink unregister before a quick re-enable.
+        for _ in 0..50 {
+            if THREAD.load(Relaxed) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }

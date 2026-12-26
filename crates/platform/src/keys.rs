@@ -217,7 +217,7 @@ thread_local! {
     static STATE: RefCell<(Machine, Option<Post<Key>>)> = RefCell::new((Machine::default(), None));
 }
 
-const OURS: usize = 0x534d_4f4f;
+pub(crate) const OURS: usize = 0x534d_4f4f;
 
 fn mask_key() {
     const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);

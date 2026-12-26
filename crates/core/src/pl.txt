@@ -516,4 +516,14 @@ Observe multi-finger swipes = Obserwuj gesty wielopalcowe
 Optional Raw Input observer; set Windows swipes to Nothing to avoid double switching = Opcjonalny obserwator Raw Input; ustaw gesty Windows na „Nic”, aby uniknąć podwójnego przełączania
 Windows touchpad settings = Ustawienia gładzika Windows
 Configure 3- and 4-finger OS swipe behavior = Skonfiguruj zachowanie gestów 3- i 4-palcowych w systemie Windows
-
+Google Calendar and Tasks = Kalendarz i Zadania Google
+Connecting or syncing. Finish sign-in in your browser if prompted. = Łączenie lub synchronizacja. W razie potrzeby dokończ logowanie w przeglądarce.
+Google sync failed. Check the client ID, API access and connection. Your last saved data is kept. = Synchronizacja Google nie powiodła się. Sprawdź identyfikator klienta, dostęp do API i połączenie. Zachowano ostatnio zapisane dane.
+Google account = Konto Google
+Read-only calendar and tasks = Kalendarz i zadania tylko do odczytu
+Sync now = Synchronizuj teraz
+Remove local Google data = Usuń lokalne dane Google
+This does not revoke access in Google = To nie cofa dostępu na koncie Google
+Disconnect = Rozłącz
+Google OAuth client ID = Identyfikator klienta OAuth Google
+Desktop app client ID. Press Enter to save. = Identyfikator klienta aplikacji komputerowej. Naciśnij Enter, aby zapisać.

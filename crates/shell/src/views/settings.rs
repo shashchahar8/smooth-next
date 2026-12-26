@@ -451,6 +451,21 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.section(tr("Google Calendar and Tasks"));
+            if st.google_busy {
+                l.note(tr("Connecting or syncing. Finish sign-in in your browser if prompted."));
+            } else {
+                if st.google_error {
+                    l.note(tr("Google sync failed. Check the client ID, API access and connection. Your last saved data is kept."));
+                }
+                if cfg.google.enabled {
+                    l.button(tr("Google account"), tr("Read-only calendar and tasks"), tr("Sync now"), Act::GoogleSync);
+                    l.button(tr("Remove local Google data"), tr("This does not revoke access in Google"), tr("Disconnect"), Act::GoogleDisconnect);
+                } else {
+                    l.field(tr("Google OAuth client ID"), tr("Desktop app client ID. Press Enter to save."), Field::GoogleClient, "…apps.googleusercontent.com");
+                    l.button(tr("Google account"), tr("Read-only calendar and tasks"), tr("Connect"), Act::GoogleConnect);
+                }
+            }
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }

@@ -12,23 +12,22 @@ fn token_path() -> PathBuf {
     util::data_dir().join("google_tokens.dpapi")
 }
 fn cache_path() -> PathBuf {
-    util::data_dir().join("google_cache.json")
+    util::data_dir().join("google_cache.dpapi")
 }
 
 pub fn load_cache() -> GoogleCache {
-    std::fs::read_to_string(cache_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    creds::load_secret(&cache_path()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
-pub fn save_cache(cache: &GoogleCache) {
-    if let Ok(json) = serde_json::to_string(cache) {
-        let _ = smooth_core::store::write_atomic(&cache_path(), json.as_bytes());
-    }
+fn save_cache(cache: &GoogleCache) -> Result<(), String> {
+    let json = serde_json::to_string(cache).map_err(|e| e.to_string())?;
+    creds::save_secret(&cache_path(), "Smooth Next Google cache", &json).map_err(|e| e.to_string())
 }
 pub fn connected() -> bool {
     token_path().exists()
 }
 pub fn disconnect() {
     creds::clear_secret(&token_path());
-    let _ = std::fs::remove_file(cache_path());
+    creds::clear_secret(&cache_path());
 }
 
 fn load_tokens() -> Option<TokenSet> {
@@ -83,7 +82,7 @@ pub fn authorize(cfg: &GoogleConfig, open_browser: impl FnOnce(&str), timeout: D
                     continue;
                 }
                 let result = google::parse_callback(first, &state);
-                let msg = if result.is_ok() { "Connected to Smooth Next. You may close this tab." } else { "Authorization failed. You may close this tab." };
+                let msg = if result.is_ok() { "Return to Smooth Next to check the connection. You may close this tab." } else { "Authorization failed. You may close this tab." };
                 let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{msg}", msg.len());
                 let _ = stream.write_all(resp.as_bytes());
                 break result.map_err(|e| e.to_string())?;
@@ -120,73 +119,66 @@ fn ensure_access_token(cfg: &GoogleConfig) -> std::result::Result<String, String
     Ok(fresh.access_token)
 }
 
-/// Syncs Google Calendar (incremental via `syncToken`, auto-recovering from HTTP 410) and Google Tasks.
-/// On network failure or per-calendar errors, preserves the existing offline local cache.
-pub fn sync(cfg: &GoogleConfig) -> std::result::Result<GoogleCache, String> {
-    let token = ensure_access_token(cfg)?;
-    let mut cache = load_cache();
-    let now = util::local_now();
-    if cfg.sync_calendar {
-        let list_url = format!("{}/users/me/calendarList", google::CALENDAR_BASE);
-        if let Ok(json) = web::get_bearer(&list_url, &token, &[]) {
-            cache.calendars = google::parse_calendar_list(&json);
+// Never replace a complete offline snapshot with a partial response.
+fn pages(url: &str, token: &str, mut page: impl FnMut(&str, &serde_json::Value) -> Result<(), String>) -> Result<(), String> {
+    let mut next = url.to_owned();
+    for _ in 0..100 {
+        let body = web::get_bearer(&next, token, &[]).map_err(|e| format!("Google request failed: {e}"))?;
+        let value: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        if !value.is_object() || value.get("error").is_some() || value.get("items").is_some_and(|v| !v.is_array()) {
+            return Err("Invalid Google API response".into());
         }
+        page(&body, &value)?;
+        let Some(cursor) = value.get("nextPageToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else { return Ok(()) };
+        next = format!("{url}&pageToken={}", encode(cursor));
+    }
+    Err("Google page limit reached".into())
+}
+
+/// A rolling window keeps recurring events bounded and removes deleted events on refresh.
+pub fn sync(cfg: &GoogleConfig) -> Result<GoogleCache, String> {
+    let token = ensure_access_token(cfg)?;
+    let mut cache = GoogleCache::default();
+    if cfg.sync_calendar {
+        let list_url = format!("{}/users/me/calendarList?maxResults=250", google::CALENDAR_BASE);
+        pages(&list_url, &token, |body, _| {
+            cache.calendars.extend(google::parse_calendar_list(body));
+            Ok(())
+        })?;
+        let today = smooth_core::date::Date::of(util::now());
+        let start = today.add(-60).key();
+        let end = today.add(370).key();
         for cal in &cache.calendars {
             if cfg.hidden_calendars.contains(&cal.id) || !cal.selected {
                 continue;
             }
-            let enc_id = encode(&cal.id);
-            let sync_url = match cache.sync_tokens.get(&cal.id) {
-                Some(tok) => format!("{}/calendars/{enc_id}/events?singleEvents=true&syncToken={}", google::CALENDAR_BASE, encode(tok)),
-                None => format!("{}/calendars/{enc_id}/events?singleEvents=true&maxResults=250", google::CALENDAR_BASE),
-            };
-            let body = match web::get_bearer(&sync_url, &token, &[]) {
-                Ok(b) => b,
-                Err(e) if web::http_status(&e) == Some(410) => {
-                    // Sync token expired: fall back to full sync; keep old cache if recovery fails.
-                    cache.sync_tokens.remove(&cal.id);
-                    let full_url = format!("{}/calendars/{enc_id}/events?singleEvents=true&maxResults=250", google::CALENDAR_BASE);
-                    match web::get_bearer(&full_url, &token, &[]) {
-                        Ok(b) => b,
-                        Err(_) => continue,
-                    }
-                }
-                Err(_) => continue,
-            };
-            let (events, cancelled, next) = google::parse_events(&body, &cal.id, &util::to_local);
-            if let Some(tok) = next {
-                cache.sync_tokens.insert(cal.id.clone(), tok);
-            }
-            cache.events.retain(|e| e.calendar_id != cal.id || !cancelled.contains(&e.id));
-            for n in events {
-                if let Some(slot) = cache.events.iter_mut().find(|e| e.id == n.id && e.calendar_id == n.calendar_id) {
-                    *slot = n;
-                } else {
-                    cache.events.push(n);
-                }
-            }
+            let id = encode(&cal.id);
+            let url = format!("{}/calendars/{id}/events?singleEvents=true&maxResults=250&timeMin={start}T00:00:00Z&timeMax={end}T00:00:00Z", google::CALENDAR_BASE);
+            pages(&url, &token, |body, _| {
+                let (events, _, _) = google::parse_events(body, &cal.id, &util::to_local);
+                cache.events.extend(events);
+                Ok(())
+            })?;
         }
         cache.events.sort_by_key(|e| e.start);
     }
     if cfg.sync_tasks {
-        let lists_url = format!("{}/users/@me/lists", google::TASKS_BASE);
-        if let Ok(json) = web::get_bearer(&lists_url, &token, &[]) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&json) {
-                let mut all_tasks = vec![];
-                for item in v.get("items").and_then(|x| x.as_array()).into_iter().flatten() {
-                    let Some(lid) = item.get("id").and_then(|x| x.as_str()) else { continue };
-                    let ltitle = item.get("title").and_then(|x| x.as_str()).unwrap_or("Tasks");
-                    let turl = format!("{}/lists/{}/tasks?showCompleted=true&maxResults=100", google::TASKS_BASE, encode(lid));
-                    if let Ok(tj) = web::get_bearer(&turl, &token, &[]) {
-                        all_tasks.extend(google::parse_tasks(&tj, lid, ltitle));
-                    }
-                }
-                cache.tasks = all_tasks;
+        let lists_url = format!("{}/users/@me/lists?maxResults=100", google::TASKS_BASE);
+        pages(&lists_url, &token, |_, value| {
+            for item in value.get("items").and_then(|v| v.as_array()).into_iter().flatten() {
+                let id = item.get("id").and_then(|v| v.as_str()).ok_or("Missing Google task list ID")?;
+                let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("Tasks");
+                let url = format!("{}/lists/{}/tasks?showCompleted=false&maxResults=100", google::TASKS_BASE, encode(id));
+                pages(&url, &token, |body, _| {
+                    cache.tasks.extend(google::parse_tasks(body, id, title));
+                    Ok(())
+                })?;
             }
-        }
+            Ok(())
+        })?;
     }
-    cache.synced_at = now;
-    save_cache(&cache);
+    cache.synced_at = util::local_now();
+    save_cache(&cache)?;
     Ok(cache)
 }
 

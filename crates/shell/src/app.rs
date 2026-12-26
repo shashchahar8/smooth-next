@@ -62,12 +62,14 @@ pub enum Tick {
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
+    SwipeTimeout,
     Apps,
     Files,
     Towns,
     Rescan,
     Weather,
     Calendars,
+    Google,
     Github,
     Limits,
     Agents,
@@ -202,6 +204,7 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
+    pub swipe: Option<f32>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -299,6 +302,7 @@ impl App {
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
+            swipe: None,
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -316,6 +320,7 @@ impl App {
         a.windows();
         a.build()?;
         a.take_over();
+        a.google_start();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -581,6 +586,7 @@ impl App {
             }
             Tick::Hop => self.hop(),
             Tick::Switcher => self.open_switcher(),
+            Tick::SwipeTimeout => self.cancel_swipe(),
             Tick::Apps => {
                 self.apps_at = None;
                 self.refresh_apps();
@@ -612,6 +618,7 @@ impl App {
                     self.after(Tick::Weather, 30 * 60_000);
                 }
             }
+            Tick::Google => self.google_sync(false),
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
                 if !urls.is_empty() {
@@ -842,6 +849,7 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Gesture(ev) => self.gesture(ev),
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -1003,8 +1011,10 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
+            Msg::Google(result) => self.google_done(*result),
             Msg::Events(v) => {
-                st.events = v;
+                st.feed_events = v;
+                st.rebuild_events();
                 self.dirty |= topic::AGENDA;
             }
             Msg::Github(v) => {
@@ -1162,6 +1172,7 @@ impl App {
     }
     pub fn start_over(&mut self) {
         (self.shown, self.hover, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None);
+        self.cancel_swipe();
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
@@ -1174,6 +1185,7 @@ impl App {
             self.failed += 1;
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
+                os::touchpad::stop();
                 keys::stop();
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
@@ -1185,6 +1197,7 @@ impl App {
 
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
+        self.touchpad();
         let g = &self.st.cfg.general;
         let on = !self.run.trial;
         keys::WIN.store(on && g.win_key, Relaxed);
@@ -1328,6 +1341,7 @@ impl App {
             self.game = game;
             if game {
                 self.close(false);
+                self.touchpad();
                 keys::stop();
             } else {
                 self.take_over();
@@ -1464,6 +1478,9 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        if what != What::Switcher {
+            self.cancel_swipe();
+        }
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
@@ -1572,7 +1589,7 @@ impl App {
             }
             What::Settings(_) => {
                 let c = &self.st.cfg;
-                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
+                for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github), (Field::GoogleClient, &c.google.client_id)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
@@ -1583,6 +1600,11 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        if self.swipe.take().is_some() {
+            self.cancel(Tick::SwipeTimeout);
+            self.st.switch.clear();
+            self.switch_all.clear();
+        }
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
@@ -1955,6 +1977,9 @@ impl App {
             self.take_over();
             self.look_around();
         }
+        if was.gestures != now.gestures {
+            self.touchpad();
+        }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
@@ -1964,7 +1989,8 @@ impl App {
             self.later(Tick::Weather, 0);
         }
         if was.feeds.calendars != now.feeds.calendars {
-            self.st.events.clear();
+            self.st.feed_events.clear();
+            self.st.rebuild_events();
             self.later(Tick::Calendars, 0);
         }
         if was.alerts.agents != now.alerts.agents {
@@ -2025,6 +2051,7 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        os::touchpad::stop();
         keys::stop();
         tray::stop();
         self.screens.clear();

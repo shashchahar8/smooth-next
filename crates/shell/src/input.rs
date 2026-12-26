@@ -822,7 +822,11 @@ impl App {
                 }
                 return;
             }
-            VK_S if ctrl && self.panel() == Some(&What::Scratchpad) => return self.save_note(),
+            VK_S if ctrl && self.panel() == Some(&What::Scratchpad) => {
+                self.save_note();
+                self.copy_note_to_folder();
+                return;
+            }
             VK_RETURN if self.focus.is_none() && self.st.field == Some(Field::Scratchpad) => {
                 if self.edit_key(Field::Scratchpad, k, ctrl, shift) {
                     self.edited(Field::Scratchpad);

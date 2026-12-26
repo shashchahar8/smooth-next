@@ -62,7 +62,7 @@ pub enum Tick {
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
-    SwipeTimeout,
+    SwipeTimeout,\n    CopyNote,
     Apps,
     Files,
     Towns,
@@ -333,6 +333,7 @@ impl App {
         a.build()?;
         a.take_over();
         a.google_start();
+        a.schedule_note_copy();
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -599,6 +600,7 @@ impl App {
             Tick::Hop => self.hop(),
             Tick::Switcher => self.open_switcher(),
             Tick::SwipeTimeout => self.cancel_swipe(),
+            Tick::CopyNote => self.copy_note_to_folder(),
             Tick::Apps => {
                 self.apps_at = None;
                 self.refresh_apps();
@@ -862,6 +864,8 @@ impl App {
         match m {
             Msg::Key(k) => self.key(k),
             Msg::Gesture(ev) => self.gesture(ev),
+            Msg::NoteFolder(path) => self.chosen_note_folder(path),
+            Msg::NoteCopied(text, result) => self.note_copied(text, result),
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;
@@ -2040,7 +2044,9 @@ impl App {
             self.unsaved.scratchpad = !saved;
             self.st.note_status = if saved { NoteStatus::Ready } else { NoteStatus::Failed };
             self.dirty |= topic::EDIT;
-            if !saved {
+            if saved {
+                self.schedule_note_copy();
+            } else {
                 self.later(Tick::Save, 30_000);
             }
         }

@@ -344,6 +344,9 @@ impl App {
                     util::open(&u);
                 });
             }
+            Act::NoteFolder => self.pick_note_folder(),
+            Act::NoteSync(on) => self.toggle_note_sync(on),
+            Act::NewNote => self.new_note(),
             Act::GoogleConnect => self.google_sync(true),
             Act::GoogleSync => self.google_sync(false),
             Act::GoogleDisconnect => self.google_disconnect(),

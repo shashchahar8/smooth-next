@@ -44,11 +44,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo build --release --locked -p smooth-shell --target ${{ matrix.target }}
       - name: Verify PE architecture, version, and package zip
         shell: pwsh
         run: |
-          $exe = "target\${{ matrix.target }}\release\smooth.exe"
+          $exe = (Resolve-Path "target\${{ matrix.target }}\release\smooth.exe").Path
           $bytes = [System.IO.File]::ReadAllBytes($exe)
           $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
           $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
@@ -56,7 +63,15 @@ jobs:
           if ($machine -ne $expected) {
             throw "PE machine mismatch: got 0x$($machine.ToString('X4')), expected ${{ matrix.pe_machine }}"
           }
-          $ver = (& $exe --version).Trim()
+          $verFile = Join-Path $PWD "ver-${{ matrix.arch }}.txt"
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $verFile
+          if ($p.ExitCode -ne 0) {
+            throw "$exe --version exited with code $($p.ExitCode)"
+          }
+          $ver = (Get-Content $verFile -Raw).Trim()
+          if (-not $ver.StartsWith("Smooth ")) {
+            throw "Unexpected version output: '$ver'"
+          }
           Write-Host "Verified PE 0x$($machine.ToString('X4')) | Version: $ver"
           $stage = "stage-${{ matrix.arch }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null

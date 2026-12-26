@@ -332,6 +332,22 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.section(tr("Alt+Tab switcher"));
+            l.pick(
+                tr("Layout"),
+                "",
+                picks!(cfg.switcher.layout, switcher.layout;
+                    tr("Grid") => smooth_core::switcher::SwitcherLayout::Grid,
+                    tr("Carousel") => smooth_core::switcher::SwitcherLayout::Carousel,
+                    tr("Compact") => smooth_core::switcher::SwitcherLayout::Compact),
+            );
+            l.toggle(tr("Group windows by app"), "", cfg.switcher.group_by_app, |c| c.switcher.group_by_app ^= true);
+            l.toggle(tr("Current monitor only"), "", cfg.switcher.current_monitor_only, |c| c.switcher.current_monitor_only ^= true);
+            l.section(tr("Precision touchpad gestures"));
+            l.toggle(tr("Observe multi-finger swipes"), tr("Optional Raw Input observer; set Windows swipes to Nothing to avoid double switching"), cfg.gestures.enabled, |c| {
+                c.gestures.enabled ^= true
+            });
+            l.button(tr("Windows touchpad settings"), tr("Configure 3- and 4-finger OS swipe behavior"), tr("Open settings"), Act::Url("ms-settings:devices-touchpad".into()));
             l.section(tr("All shortcuts"));
             for (k, t) in [
                 ("Win", tr("Start and search")),
